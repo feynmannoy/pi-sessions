@@ -1,5 +1,6 @@
 mod ops;
 mod session;
+mod tmux;
 mod ui;
 mod worker;
 
@@ -19,13 +20,14 @@ use std::{
         mpsc::{self, Receiver},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const KEYS: &str = "Keys: j/k Move · gg/G First/last loaded · Ctrl+U/D Half page · PgUp/PgDn Preview\n      Enter/o/l Open or activate Load more · a New · r Rename · Space Mark · d Trash · q/Esc Quit";
 
 enum Action {
     Quit,
+    Visit(String),
     Launch {
         session: Option<Session>,
         open: bool,
@@ -41,7 +43,9 @@ struct Mutation {
 #[derive(Clone, Copy)]
 enum Row {
     Heading(&'static str),
+    Running(usize),
     Session(usize, bool),
+    Live(usize),
     Blank,
     More,
 }
@@ -50,6 +54,12 @@ enum Dialog {
     New,
     Rename(String),
     Trash(Vec<Session>),
+}
+
+struct LiveWindow {
+    path: PathBuf,
+    id: String,
+    title: String,
 }
 
 struct App {
@@ -71,6 +81,9 @@ struct App {
     preview: Option<Arc<Preview>>,
     preview_layout: ui::PreviewLayout,
     status: String,
+    opening: Option<(&'static str, char)>,
+    active: HashMap<PathBuf, tmux::ActiveWindow>,
+    live: Vec<LiveWindow>,
     marked: HashSet<PathBuf>,
     dialog: Option<Dialog>,
     pending_g: bool,
@@ -78,15 +91,68 @@ struct App {
 }
 
 impl App {
+    fn current_row(&self) -> Option<Row> {
+        self.rows.get(*self.positions.get(self.selected)?).copied()
+    }
+
     fn current(&self) -> Option<&Session> {
-        self.sessions.get(self.selected)
+        match self.current_row()? {
+            Row::Session(index, _) => self.sessions.get(index),
+            _ => None,
+        }
+    }
+
+    fn current_live(&self) -> Option<&LiveWindow> {
+        match self.current_row()? {
+            Row::Live(index) => self.live.get(index),
+            _ => None,
+        }
+    }
+
+    fn selected_path(&self) -> Option<PathBuf> {
+        self.current()
+            .map(|session| session.file.path.clone())
+            .or_else(|| self.current_live().map(|window| window.path.clone()))
     }
 
     fn rebuild_rows(&mut self) {
         self.rows.clear();
         self.positions.clear();
+        self.live.clear();
+        if !self.active.is_empty() {
+            let mut running: Vec<_> = self.active.iter().collect();
+            running.sort_unstable_by(|(a_path, a), (b_path, b)| {
+                b.entered.cmp(&a.entered).then_with(|| a_path.cmp(b_path))
+            });
+            self.rows.push(Row::Running(running.len()));
+            for (path, window) in running {
+                self.positions.push(self.rows.len());
+                if let Some(index) = self
+                    .sessions
+                    .iter()
+                    .position(|session| session.file.path == *path)
+                {
+                    self.rows
+                        .extend([Row::Session(index, false), Row::Session(index, true)]);
+                } else {
+                    let title = FileKey::read(path.clone())
+                        .ok()
+                        .and_then(session::metadata)
+                        .map_or_else(|| "New session".into(), |session| session.title);
+                    self.rows.push(Row::Live(self.live.len()));
+                    self.live.push(LiveWindow {
+                        path: path.clone(),
+                        id: window.id.clone(),
+                        title,
+                    });
+                }
+            }
+        }
         let mut group = "";
         for (i, session) in self.sessions.iter().enumerate() {
+            if self.active.contains_key(&session.file.path) {
+                continue;
+            }
             let heading = if session.file.today() {
                 "Within 24h"
             } else if session.file.recent() {
@@ -112,28 +178,36 @@ impl App {
             self.positions.push(self.rows.len());
             self.rows.push(Row::More);
         }
+        if let Some(path) = &self.restore
+            && let Some(index) = self.positions.iter().position(|&row| match self.rows[row] {
+                Row::Session(index, _) => &self.sessions[index].file.path == path,
+                Row::Live(index) => &self.live[index].path == path,
+                _ => false,
+            })
+        {
+            self.selected = index;
+            self.restore = None;
+        }
         self.selected = self.selected.min(self.positions.len().saturating_sub(1));
     }
 
     fn collect(&mut self) -> bool {
         let mut dirty = false;
         while let Ok(batch) = self.index.batches.try_recv() {
-            let was_more = self.revealing && self.selected == self.sessions.len();
-            let before = self.sessions.len();
+            let was_more = self.revealing && matches!(self.current_row(), Some(Row::More));
+            self.restore = if was_more {
+                batch
+                    .sessions
+                    .first()
+                    .map(|session| session.file.path.clone())
+            } else {
+                self.restore.take().or_else(|| self.selected_path())
+            };
             self.loading = batch.waiting;
             self.revealing = false;
             self.remaining = batch.remaining;
             self.revealed.extend(batch.revealed);
-            for session in batch.sessions {
-                if self.restore.as_ref() == Some(&session.file.path) {
-                    self.selected = self.sessions.len();
-                    self.restore = None;
-                }
-                self.sessions.push(session);
-            }
-            if was_more && before != self.sessions.len() {
-                self.selected = before;
-            }
+            self.sessions.extend(batch.sessions);
             self.rebuild_rows();
             dirty = true;
         }
@@ -149,8 +223,9 @@ impl App {
             };
             if let Some(result) = result {
                 self.pending = None;
-                let selected = self.current().map(|session| session.file.path.clone());
-                let more = self.selected == self.sessions.len();
+                self.restore = self
+                    .selected_path()
+                    .filter(|path| !result.removed.contains(path));
                 for path in &result.removed {
                     self.marked.remove(path);
                     self.revealed.remove(path);
@@ -171,17 +246,6 @@ impl App {
                             .then_with(|| a.file.path.cmp(&b.file.path))
                     });
                 }
-                self.selected = if more {
-                    self.sessions.len()
-                } else {
-                    selected
-                        .and_then(|path| {
-                            self.sessions
-                                .iter()
-                                .position(|session| session.file.path == path)
-                        })
-                        .unwrap_or_else(|| self.selected.min(self.sessions.len().saturating_sub(1)))
-                };
                 self.status = result.status;
                 self.rebuild_rows();
                 dirty = true;
@@ -223,6 +287,44 @@ impl App {
         self.offset = 0;
     }
 
+    fn close_running(&mut self, manager: &tmux::Manager, targets: Vec<(PathBuf, String)>) {
+        let previous = self.selected_path();
+        self.restore = previous;
+        let mut closed = 0;
+        let mut error = None;
+        for (path, id) in &targets {
+            match manager.close(id) {
+                Ok(()) => {
+                    closed += 1;
+                    self.active.remove(path);
+                    self.marked.remove(path);
+                }
+                Err(err) => {
+                    error.get_or_insert(err);
+                }
+            }
+        }
+        if let Ok(active) = manager.active() {
+            self.active = active;
+        }
+        self.rebuild_rows();
+        if self.restore.as_ref().is_some_and(|path| {
+            !self.active.contains_key(path)
+                && !self
+                    .sessions
+                    .iter()
+                    .any(|session| session.file.path == *path)
+        }) {
+            self.restore = None;
+        }
+        self.status = match (closed, error) {
+            (0, Some(err)) => err.to_string(),
+            (count, Some(err)) => format!("Closed {count} Pi window(s), but {err}"),
+            (1, None) => "Closed Pi window. Saved sessions are kept.".into(),
+            (count, None) => format!("Closed {count} Pi windows. Saved sessions are kept."),
+        };
+    }
+
     fn mutate(&mut self, status: &str, operation: impl FnOnce() -> Mutation + Send + 'static) {
         let (send, receive) = mpsc::channel();
         self.status = status.into();
@@ -239,13 +341,26 @@ impl App {
         catalogue: &Receiver<HashMap<Model, u64>>,
         windows: &mut HashMap<Model, u64>,
         pi: &Pi,
+        manager: &tmux::Manager,
     ) -> io::Result<Action> {
         let mut dirty = true;
+        let mut last_checked = Instant::now();
         loop {
             dirty |= self.collect();
             if let Ok(updated) = catalogue.try_recv() {
                 *windows = updated;
                 dirty = true;
+            }
+            if last_checked.elapsed() >= Duration::from_millis(750) {
+                last_checked = Instant::now();
+                if let Ok(active) = manager.active()
+                    && self.active != active
+                {
+                    self.restore = self.restore.take().or_else(|| self.selected_path());
+                    self.active = active;
+                    self.rebuild_rows();
+                    dirty = true;
+                }
             }
             if dirty {
                 terminal.draw(|frame| ui::draw(frame, self, windows))?;
@@ -394,7 +509,7 @@ impl App {
                     continue;
                 }
                 KeyCode::Char('G') => {
-                    self.move_to(self.sessions.len().saturating_sub(1));
+                    self.move_to((self.sessions.len() + self.live.len()).saturating_sub(1));
                     continue;
                 }
                 KeyCode::PageUp => {
@@ -410,6 +525,55 @@ impl App {
             if self.pending.is_some() {
                 continue;
             }
+            let running = match self.current_row() {
+                Some(Row::Live(_)) => true,
+                Some(Row::Session(index, _)) => {
+                    self.active.contains_key(&self.sessions[index].file.path)
+                }
+                _ => false,
+            };
+            if key.code == KeyCode::Char('d') && running {
+                if let Some(window) = self.current_live() {
+                    let targets = vec![(window.path.clone(), window.id.clone())];
+                    self.close_running(manager, targets);
+                } else {
+                    let paths: Vec<PathBuf> = if self.marked.is_empty() {
+                        self.current()
+                            .map(|session| vec![session.file.path.clone()])
+                            .unwrap_or_default()
+                    } else {
+                        self.sessions
+                            .iter()
+                            .filter(|session| self.marked.contains(&session.file.path))
+                            .map(|session| session.file.path.clone())
+                            .collect()
+                    };
+                    let targets: Vec<_> = paths
+                        .iter()
+                        .filter_map(|path| {
+                            self.active
+                                .get(path)
+                                .map(|window| (path.clone(), window.id.clone()))
+                        })
+                        .collect();
+                    if targets.len() != paths.len() {
+                        self.status =
+                            "Running sessions cannot be mixed with saved sessions. Clear the selection or choose a Running row."
+                                .into();
+                    } else if targets.is_empty() {
+                        self.status = "No running Pi window selected.".into();
+                    } else {
+                        self.close_running(manager, targets);
+                    }
+                }
+                continue;
+            }
+            if let Some(window) = self.current_live() {
+                if matches!(key.code, KeyCode::Enter | KeyCode::Char('o' | 'l')) {
+                    return Ok(Action::Visit(window.id.clone()));
+                }
+                continue;
+            }
             let Some(session) = self.current() else {
                 if matches!(key.code, KeyCode::Enter | KeyCode::Char('o' | 'l' | ' ')) {
                     self.load_more();
@@ -423,7 +587,13 @@ impl App {
                         open: true,
                     });
                 }
-                KeyCode::Char('r') => self.dialog = Some(Dialog::Rename(String::new())),
+                KeyCode::Char('r') => {
+                    if manager.active()?.contains_key(&session.file.path) {
+                        self.status = "Use /name in the running Pi to rename this session.".into();
+                    } else {
+                        self.dialog = Some(Dialog::Rename(String::new()));
+                    }
+                }
                 KeyCode::Char('d') => {
                     let targets: Vec<_> = self
                         .sessions
@@ -431,11 +601,22 @@ impl App {
                         .filter(|session| self.marked.contains(&session.file.path))
                         .cloned()
                         .collect();
-                    self.dialog = Some(Dialog::Trash(if targets.is_empty() {
+                    let targets = if targets.is_empty() {
                         vec![session.clone()]
                     } else {
                         targets
-                    }));
+                    };
+                    let active = manager.active()?;
+                    if targets
+                        .iter()
+                        .any(|item| active.contains_key(&item.file.path))
+                    {
+                        self.status =
+                            "Running sessions can be closed from Running with d, not deleted."
+                                .into();
+                    } else {
+                        self.dialog = Some(Dialog::Trash(targets));
+                    }
                 }
                 KeyCode::Char(' ') => {
                     let path = session.file.path.clone();
@@ -460,7 +641,40 @@ pub fn run_cli(program: &str) -> std::process::ExitCode {
 }
 
 fn run(program: &str) -> io::Result<()> {
-    let mut args = std::env::args_os().skip(1);
+    let mut args = std::env::args_os().skip(1).peekable();
+    if args.next_if(|arg| arg == "--pis-picker").is_some() {
+        let root = args
+            .next()
+            .map(PathBuf::from)
+            .ok_or_else(|| io::Error::other("missing picker session directory"))?;
+        let manager = tmux::Manager::here()?;
+        let result =
+            ratatui::try_init().and_then(|mut terminal| browse(&mut terminal, root, manager));
+        ratatui::restore();
+        return result;
+    }
+    if args.next_if(|arg| arg == "--pis-window").is_some() {
+        let report = args
+            .next()
+            .ok_or_else(|| io::Error::other("missing Pi startup report path"))?;
+        let root = args
+            .next()
+            .map(PathBuf::from)
+            .ok_or_else(|| io::Error::other("missing Pi session directory"))?;
+        let result = tmux::prepare_pi_window().and_then(|()| {
+            Pi {
+                session_dir: Some(root),
+            }
+            .window(args.next().as_deref())
+        });
+        if let Err(error) = &result
+            && let Ok(mut file) = std::fs::OpenOptions::new().write(true).open(report)
+        {
+            use std::io::Write;
+            let _ = writeln!(file, "{error}");
+        }
+        return result;
+    }
     let mut overridden = None;
     while let Some(arg) = args.next() {
         match arg.to_str() {
@@ -493,8 +707,12 @@ fn run(program: &str) -> io::Result<()> {
         return Err(io::Error::other("run in a terminal"));
     }
     let root = std::path::absolute(ops::session_root(overridden.as_deref()))?;
+    tmux::enter(&root, overridden.is_some())
+}
+
+fn browse(terminal: &mut DefaultTerminal, root: PathBuf, manager: tmux::Manager) -> io::Result<()> {
     let pi = Pi {
-        session_dir: overridden.map(|_| root.clone()),
+        session_dir: Some(root.clone()),
     };
     let metadata: IndexCache = Arc::default();
     let previews: Arc<Mutex<PreviewCache>> = Arc::default();
@@ -528,24 +746,39 @@ fn run(program: &str) -> io::Result<()> {
             preview: None,
             preview_layout: ui::PreviewLayout::default(),
             status,
+            opening: None,
+            active: manager.active()?,
+            live: Vec::new(),
             marked,
             dialog: None,
             pending_g: false,
             colors,
         };
-        let mut terminal = ratatui::try_init()?;
-        let action = app.run(&mut terminal, &catalogue, &mut windows, &pi);
-        ratatui::restore();
-        restore = app.current().map(|session| session.file.path.clone());
+        app.rebuild_rows();
+        let action = app.run(terminal, &catalogue, &mut windows, &pi, &manager)?;
+        restore = app.selected_path();
+        let result = match action {
+            Action::Quit => manager.leave(),
+            Action::Visit(window) => manager.visit(&window),
+            Action::Launch { session, open } => {
+                let label = if open {
+                    "Opening session…"
+                } else {
+                    "Starting new session…"
+                };
+                manager.open(&root, session.as_ref(), open, |tick| {
+                    let frames = ['◝', '◞', '◟', '◜'];
+                    app.dialog = None;
+                    app.opening = Some((label, frames[tick % frames.len()]));
+                    terminal.draw(|frame| ui::draw(frame, &mut app, &windows))?;
+                    Ok(())
+                })
+            }
+        };
+        status = result
+            .err()
+            .map_or(String::new(), |error| error.to_string());
         revealed = app.revealed;
         marked = app.marked;
-        status = match action? {
-            Action::Quit => break,
-            Action::Launch { session, open } => pi
-                .launch(session.as_ref(), open)
-                .err()
-                .map_or(String::new(), |error| error.to_string()),
-        };
     }
-    Ok(())
 }

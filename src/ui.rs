@@ -120,9 +120,19 @@ pub fn draw(frame: &mut Frame, app: &mut App, windows: &HashMap<Model, u64>) {
                 divider - 4,
                 Line::styled(title, quiet.add_modifier(Modifier::BOLD)),
             ),
+            Row::Running(count) => text(
+                frame,
+                2,
+                y,
+                divider - 4,
+                Line::styled(
+                    format!("Running · {count}"),
+                    color(app.colors, MINT_TEXT).add_modifier(Modifier::BOLD),
+                ),
+            ),
             Row::Blank => {}
             Row::More => {
-                let selected = app.selected == app.sessions.len();
+                let selected = matches!(app.current_row(), Some(Row::More));
                 let style = if selected {
                     chip(app.colors, INK, AMBER)
                 } else {
@@ -144,9 +154,24 @@ pub fn draw(frame: &mut Frame, app: &mut App, windows: &HashMap<Model, u64>) {
                     ]),
                 );
             }
+            Row::Live(index) => {
+                let selected =
+                    matches!(app.current_row(), Some(Row::Live(current)) if current == index);
+                text(
+                    frame,
+                    1,
+                    y,
+                    divider - 2,
+                    Line::from(vec![
+                        Span::styled(if selected { ">  " } else { "   " }, label),
+                        Span::raw(app.live[index].title.clone()),
+                    ]),
+                );
+            }
             Row::Session(index, detail) => {
                 let session = &app.sessions[index];
-                let selected = index == app.selected;
+                let selected =
+                    matches!(app.current_row(), Some(Row::Session(current, _)) if current == index);
                 if selected && app.colors {
                     frame.buffer_mut().set_style(
                         Rect::new(1, y, divider - 2, 1),
@@ -245,7 +270,15 @@ pub fn draw(frame: &mut Frame, app: &mut App, windows: &HashMap<Model, u64>) {
         }
     } else {
         text(frame, right, 0, right_width, Line::styled("Preview", label));
-        if !app.remaining {
+        if app.current_live().is_some() {
+            text(
+                frame,
+                right,
+                2,
+                right_width,
+                Line::styled("Running in Pi. Enter to switch.", quiet),
+            );
+        } else if !app.remaining {
             text(
                 frame,
                 2,
@@ -338,17 +371,30 @@ fn context(tokens: Option<u64>, window: Option<u64>, wide: bool, enabled: bool) 
 
 fn footer(frame: &mut Frame, app: &App, windows: &HashMap<Model, u64>, width: u16, row: u16) {
     let quiet = color(app.colors, MUTED);
-    if !app.status.is_empty() {
+    let status_style = color(app.colors, MINT_TEXT);
+    let opening = app
+        .opening
+        .map(|(label, spinner)| format!("{spinner} {label}"));
+    if opening.is_none() && !app.status.is_empty() {
         text(
             frame,
             2,
             row,
             width - 4,
-            Line::styled(app.status.clone(), color(app.colors, MINT_TEXT)),
+            Line::styled(app.status.clone(), status_style),
         );
         return;
     }
     if app.current().is_none() {
+        if let Some(opening) = opening {
+            text(
+                frame,
+                2,
+                row,
+                width - 4,
+                Line::styled(opening, status_style),
+            );
+        }
         return;
     }
     let model = app
@@ -360,7 +406,7 @@ fn footer(frame: &mut Frame, app: &App, windows: &HashMap<Model, u64>, width: u1
     let position = format!(
         " {}/{}{} ",
         app.selected + 1,
-        app.sessions.len(),
+        app.sessions.len() + app.live.len(),
         if app.remaining { "+" } else { "" }
     );
     let position_width = position.width() as u16;
@@ -381,7 +427,16 @@ fn footer(frame: &mut Frame, app: &App, windows: &HashMap<Model, u64>, width: u1
     let context_x = position_x.saturating_sub(context_width + 2);
     text(frame, context_x, row, context_width, context);
     let room = context_x.saturating_sub(6);
-    if room > 0 {
+    if let Some(opening) = opening {
+        let room = context_x.saturating_sub(4);
+        text(
+            frame,
+            2,
+            row,
+            room,
+            Line::styled(truncate(&opening, usize::from(room)), status_style),
+        );
+    } else if room > 0 {
         let name = model.map_or(
             if app.preview.is_none() {
                 "…"

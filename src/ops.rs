@@ -54,19 +54,14 @@ impl Pi {
         command
     }
 
-    pub fn launch(&self, session: Option<&Session>, open: bool) -> io::Result<()> {
+    pub fn window(&self, session: Option<&OsStr>) -> io::Result<()> {
         let extension = tempfile::Builder::new().prefix("pi-sessions-").tempdir()?;
         let script = extension.path().join("back.ts");
         fs::write(&script, include_bytes!("../extensions/back.ts"))?;
         let mut command = self.command();
         command.arg("-e").arg(script);
         if let Some(session) = session {
-            if session.cwd.is_dir() || !open {
-                command.current_dir(&session.cwd);
-            }
-            if open {
-                command.arg("--session").arg(&session.file.path);
-            }
+            command.arg("--session").arg(session);
         }
         let status = command.status()?;
         if status.success() {
