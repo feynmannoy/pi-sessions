@@ -2,6 +2,7 @@
 name = "pi-sessions"
 version = "0.1.0"
 edition = "2024"
+default-run = "pi-sessions"
 description = "Terminal browser for saved Pi sessions"
 
 [dependencies]

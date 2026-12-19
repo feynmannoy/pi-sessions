@@ -4,12 +4,18 @@
 
 预览将每条用户消息和助手回复分别框起，工具摘要留在框外（[设计稿](docs/design/preview-frame-options.svg)）。底栏使用浅绿配色，显示选中会话的模型、最近记录的上下文用量和列表位置。位置后有 `+` 表示还有历史会话未载入。模型窗口从 Pi 的本地离线模型列表读取；没有上限时只显示 token 数，不猜百分比。可用 `NO_COLOR=1` 关闭配色。
 
+## 安装
+
+通过 Cargo 从 GitHub 安装短命令 `pis`：
+
 ```sh
-cargo build --release
-./target/release/pi-sessions
+cargo install --locked --git https://github.com/feynmannoy/pi-sessions --bin pis
+pis
 ```
 
-`target/release/pi-sessions` 是单文件可执行程序，可单独复制到 `PATH`，不需要 Rust 或 Python 运行时。打开、新建和重命名会话需要 `pi`；`/back` 扩展已内置，不需要另外复制 `back.ts`。旧 Python 版保留在 [`legacy/`](legacy/) 作为对照；设计稿放在 [`docs/design/`](docs/design/)。
+如果 shell 找不到 `pis`，确认 Cargo 的 `bin` 目录（默认 `~/.cargo/bin`）在 `PATH` 里。想安装原命令名，把 `--bin pis` 改成 `--bin pi-sessions`。
+
+也可以在克隆后的仓库里用 `cargo build --release --locked` 构建。`target/release/pis` 和 `target/release/pi-sessions` 功能相同，任选一个复制到 `PATH` 即可，不需要 Rust 或 Python 运行时。打开、新建和重命名会话需要 `pi`；`/back` 扩展已内置，不需要另外复制 `back.ts`。旧 Python 版保留在 [`legacy/`](legacy/) 作为对照；设计稿放在 [`docs/design/`](docs/design/)。
 
 | 按键 | 操作 |
 | --- | --- |
