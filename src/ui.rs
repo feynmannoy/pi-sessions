@@ -1,0 +1,882 @@
+use crate::{
+    App, Dialog, Row,
+    session::{Kind, Model, Preview},
+};
+use chrono::{DateTime, Local};
+use pulldown_cmark::{Alignment, Event, Options, Parser, Tag, TagEnd};
+use ratatui::{
+    Frame,
+    layout::Rect,
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, Borders, Clear, Paragraph, Wrap},
+};
+use std::{
+    collections::HashMap,
+    hash::{DefaultHasher, Hash, Hasher},
+};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+const INK: Color = Color::Rgb(55, 37, 16);
+const AMBER: Color = Color::Rgb(236, 199, 131);
+const AMBER_SOFT: Color = Color::Rgb(244, 214, 156);
+const MINT: Color = Color::Rgb(150, 200, 185);
+const MINT_INK: Color = Color::Rgb(20, 43, 38);
+const MINT_TEXT: Color = Color::Rgb(168, 216, 201);
+const MINT_TRACK: Color = Color::Rgb(54, 79, 72);
+const PREVIEW_BORDER: Color = Color::Rgb(86, 97, 109);
+const SELECTED_BG: Color = Color::Rgb(48, 41, 33);
+const SELECTED_TEXT: Color = Color::Rgb(241, 211, 152);
+const SELECTED_DETAIL: Color = Color::Rgb(205, 187, 159);
+const RULE: Color = Color::Rgb(92, 103, 115);
+const MUTED: Color = Color::Rgb(167, 178, 191);
+const PROJECTS: [Color; 4] = [
+    Color::Rgb(127, 174, 162),
+    Color::Rgb(162, 150, 188),
+    Color::Rgb(143, 167, 190),
+    Color::Rgb(191, 159, 126),
+];
+
+pub fn fits(width: u16, height: u16) -> bool {
+    width >= 50 && height >= 9
+}
+
+fn color(enabled: bool, color: Color) -> Style {
+    if enabled {
+        Style::default().fg(color)
+    } else {
+        Style::default()
+    }
+}
+
+fn chip(enabled: bool, fg: Color, bg: Color) -> Style {
+    let style = Style::default().add_modifier(Modifier::BOLD);
+    if enabled {
+        style.fg(fg).bg(bg)
+    } else {
+        style.add_modifier(Modifier::REVERSED)
+    }
+}
+
+fn project_style(colors: bool, project: &std::path::Path) -> Style {
+    let mut hasher = DefaultHasher::new();
+    project.hash(&mut hasher);
+    color(colors, PROJECTS[hasher.finish() as usize % PROJECTS.len()])
+}
+
+fn text(frame: &mut Frame, x: u16, y: u16, width: u16, text: impl Into<Line<'static>>) {
+    if width != 0 {
+        frame.render_widget(Paragraph::new(text.into()), Rect::new(x, y, width, 1));
+    }
+}
+
+pub fn draw(frame: &mut Frame, app: &mut App, windows: &HashMap<Model, u64>) {
+    let Rect { width, height, .. } = frame.area();
+    if !fits(width, height) {
+        text(frame, 0, 0, width, "Terminal too small (minimum 50 × 9).");
+        return;
+    }
+    let divider = (width * 2 / 5).clamp(22, 52);
+    let right = divider + 3;
+    let right_width = width - right - 2;
+    let available = usize::from(height - 5);
+    let rule = color(app.colors, RULE);
+    let quiet = color(app.colors, MUTED);
+    let label = Style::default().add_modifier(Modifier::BOLD);
+    let title = if app.marked.is_empty() {
+        "Pi sessions".to_owned()
+    } else {
+        format!("Pi sessions [{}]", app.marked.len())
+    };
+    text(frame, 2, 0, divider - 3, Line::styled(title, label));
+    for y in [1, height - 2] {
+        text(
+            frame,
+            0,
+            y,
+            width,
+            Line::styled("─".repeat(usize::from(width)), rule),
+        );
+    }
+    for y in 2..height - 2 {
+        text(frame, divider, y, 1, Line::styled("│", rule));
+    }
+    if let Some(&position) = app.positions.get(app.selected) {
+        let row_height = if app.current().is_some() { 2 } else { 1 };
+        app.top = app
+            .top
+            .min(position.saturating_sub(1))
+            .max((position + row_height).saturating_sub(available));
+    } else {
+        app.top = 0;
+    }
+    for (i, row) in app.rows.iter().skip(app.top).take(available).enumerate() {
+        let y = 2 + i as u16;
+        match *row {
+            Row::Heading(title) => text(
+                frame,
+                2,
+                y,
+                divider - 4,
+                Line::styled(title, quiet.add_modifier(Modifier::BOLD)),
+            ),
+            Row::Blank => {}
+            Row::More => {
+                let selected = app.selected == app.sessions.len();
+                let style = if selected {
+                    chip(app.colors, INK, AMBER)
+                } else {
+                    color(app.colors, AMBER_SOFT).add_modifier(Modifier::BOLD)
+                };
+                let title = if app.revealing {
+                    " Loading… "
+                } else {
+                    " Load more "
+                };
+                text(
+                    frame,
+                    2,
+                    y,
+                    divider - 4,
+                    Line::from(vec![
+                        Span::styled(if selected { "> " } else { "  " }, label),
+                        Span::styled(title, style),
+                    ]),
+                );
+            }
+            Row::Session(index, detail) => {
+                let session = &app.sessions[index];
+                let selected = index == app.selected;
+                if selected && app.colors {
+                    frame.buffer_mut().set_style(
+                        Rect::new(1, y, divider - 2, 1),
+                        Style::default().bg(SELECTED_BG),
+                    );
+                }
+                if detail {
+                    let time = DateTime::<Local>::from(session.file.modified);
+                    let time = time
+                        .format(if session.file.today() {
+                            "%H:%M"
+                        } else {
+                            "%b %d"
+                        })
+                        .to_string();
+                    let date = time.width() as u16;
+                    let detail_style = if selected {
+                        color(app.colors, SELECTED_DETAIL)
+                    } else {
+                        quiet
+                    };
+                    text(
+                        frame,
+                        4,
+                        y,
+                        divider.saturating_sub(8 + date),
+                        Line::from(vec![
+                            Span::styled("• ", project_style(app.colors, &session.cwd)),
+                            Span::styled(session.project(), detail_style),
+                        ]),
+                    );
+                    text(
+                        frame,
+                        divider - 3 - date,
+                        y,
+                        date,
+                        Line::styled(time, detail_style),
+                    );
+                } else {
+                    let title_style = if selected {
+                        color(app.colors, SELECTED_TEXT).add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::default()
+                    };
+                    let mark = if app.marked.contains(&session.file.path) {
+                        "* "
+                    } else {
+                        "  "
+                    };
+                    text(
+                        frame,
+                        1,
+                        y,
+                        divider - 2,
+                        Line::from(vec![
+                            Span::styled(if selected { ">" } else { " " }, title_style),
+                            Span::styled(mark, if selected { title_style } else { quiet }),
+                            Span::styled(session.title.clone(), title_style),
+                        ]),
+                    );
+                }
+            }
+        }
+    }
+    if let Some(session) = app.current() {
+        let accent = project_style(app.colors, &session.cwd);
+        text(
+            frame,
+            right,
+            0,
+            right_width,
+            Line::from(vec![
+                Span::styled("Preview / ", label),
+                Span::styled("• ", accent),
+                Span::styled(session.project(), quiet),
+            ]),
+        );
+        if let Some(preview) = &app.preview {
+            if app.preview_layout.width != right_width {
+                app.preview_layout = PreviewLayout::new(preview, app.colors, right_width);
+            }
+            app.preview_layout.draw(
+                frame,
+                Rect::new(right, 2, right_width, available as u16),
+                &mut app.offset,
+                app.colors,
+            );
+        } else {
+            text(
+                frame,
+                right,
+                2,
+                right_width,
+                Line::styled("Loading preview…", quiet),
+            );
+        }
+    } else {
+        text(frame, right, 0, right_width, Line::styled("Preview", label));
+        if !app.remaining {
+            text(
+                frame,
+                2,
+                2,
+                divider - 4,
+                Line::styled(
+                    if app.loading {
+                        "Loading sessions…"
+                    } else {
+                        "No saved sessions."
+                    },
+                    quiet,
+                ),
+            );
+        }
+    }
+    footer(frame, app, windows, width, height - 1);
+    if let Some(dialog) = &app.dialog {
+        draw_dialog(frame, app, dialog, width, height, quiet);
+    }
+}
+
+fn count(n: u64) -> String {
+    let (scale, unit) = if n >= 1_000_000 {
+        (1_000_000, "m")
+    } else if n >= 1_000 {
+        (1_000, "k")
+    } else {
+        return n.to_string();
+    };
+    if n % scale < scale / 10 || n / scale >= 10 {
+        format!("{}{unit}", n / scale)
+    } else {
+        format!("{:.1}{unit}", n as f64 / scale as f64)
+    }
+}
+
+fn truncate(value: &str, room: usize) -> String {
+    if value.width() <= room {
+        return value.to_owned();
+    }
+    if room == 0 {
+        return String::new();
+    }
+    let mut free = room - 1;
+    let mut out: String = value
+        .chars()
+        .take_while(|ch| {
+            let width = ch.width().unwrap_or(0);
+            if width > free {
+                false
+            } else {
+                free -= width;
+                true
+            }
+        })
+        .collect();
+    out.push('…');
+    out
+}
+
+fn context(tokens: Option<u64>, window: Option<u64>, wide: bool, enabled: bool) -> Line<'static> {
+    match (tokens, window) {
+        (Some(tokens), Some(cap)) => {
+            let pct = ((tokens as f64 / cap as f64) * 100.0).round() as u32;
+            let highlight = color(
+                enabled,
+                if pct >= 90 {
+                    Color::LightRed
+                } else {
+                    MINT_TEXT
+                },
+            );
+            if wide {
+                let fill = (pct.min(100) * 8 + 50) as usize / 100;
+                Line::from(vec![
+                    Span::raw(format!("Ctx  {} / {}  ", count(tokens), count(cap))),
+                    Span::styled("━".repeat(fill), highlight),
+                    Span::styled("━".repeat(8 - fill), color(enabled, MINT_TRACK)),
+                    Span::styled(format!("  {pct}%"), highlight),
+                ])
+            } else {
+                Line::from(Span::styled(format!("Ctx {pct}%"), highlight))
+            }
+        }
+        (Some(tokens), None) => Line::raw(format!("Ctx {}", count(tokens))),
+        (None, _) => Line::styled("Ctx —", color(enabled, MUTED)),
+    }
+}
+
+fn footer(frame: &mut Frame, app: &App, windows: &HashMap<Model, u64>, width: u16, row: u16) {
+    let quiet = color(app.colors, MUTED);
+    if !app.status.is_empty() {
+        text(
+            frame,
+            2,
+            row,
+            width - 4,
+            Line::styled(app.status.clone(), color(app.colors, MINT_TEXT)),
+        );
+        return;
+    }
+    if app.current().is_none() {
+        return;
+    }
+    let model = app
+        .preview
+        .as_ref()
+        .and_then(|preview| preview.model.as_ref());
+    let tokens = app.preview.as_ref().and_then(|preview| preview.tokens);
+    let cap = model.and_then(|model| windows.get(model).copied());
+    let position = format!(
+        " {}/{}{} ",
+        app.selected + 1,
+        app.sessions.len(),
+        if app.remaining { "+" } else { "" }
+    );
+    let position_width = position.width() as u16;
+    let position_x = width.saturating_sub(position_width + 2);
+    text(
+        frame,
+        position_x,
+        row,
+        position_width,
+        Line::styled(position, chip(app.colors, MINT_INK, MINT)),
+    );
+    let context = if app.preview.is_none() {
+        Line::styled("Loading…", quiet)
+    } else {
+        context(tokens, cap, width >= 76, app.colors)
+    };
+    let context_width = context.width() as u16;
+    let context_x = position_x.saturating_sub(context_width + 2);
+    text(frame, context_x, row, context_width, context);
+    let room = context_x.saturating_sub(6);
+    if room > 0 {
+        let name = model.map_or(
+            if app.preview.is_none() {
+                "…"
+            } else {
+                "Unknown model"
+            },
+            |model| model.name.as_str(),
+        );
+        text(
+            frame,
+            2,
+            row,
+            room + 2,
+            Line::styled(
+                format!(" {} ", truncate(name, usize::from(room))),
+                chip(app.colors, MINT_INK, MINT),
+            ),
+        );
+    }
+}
+
+fn draw_dialog(
+    frame: &mut Frame,
+    app: &App,
+    dialog: &Dialog,
+    width: u16,
+    height: u16,
+    quiet: Style,
+) {
+    let (title, mut lines, actions) = match dialog {
+        Dialog::Rename(_) => (
+            "Rename session".into(),
+            app.current()
+                .map(|item| vec![item.title.clone()])
+                .unwrap_or_default(),
+            "Enter Save   Esc Cancel",
+        ),
+        Dialog::New => {
+            let directory = app
+                .current()
+                .map(|item| item.cwd.clone())
+                .or_else(|| std::env::current_dir().ok())
+                .unwrap_or_default();
+            let project = directory
+                .file_name()
+                .unwrap_or(directory.as_os_str())
+                .to_string_lossy();
+            (
+                "Start new session?".into(),
+                vec![project.into_owned(), directory.display().to_string()],
+                "Enter Start   Esc Cancel",
+            )
+        }
+        Dialog::Trash(targets) => {
+            let limit = usize::from(height.saturating_sub(6)).clamp(1, 4);
+            let mut labels: Vec<_> = targets
+                .iter()
+                .take(limit)
+                .map(|item| item.title.clone())
+                .collect();
+            if targets.len() > limit {
+                labels[limit - 1] = format!("… and {} more", targets.len() + 1 - limit);
+            }
+            (
+                if targets.len() == 1 {
+                    "Move session to Trash?".into()
+                } else {
+                    format!("Move {} sessions to Trash?", targets.len())
+                },
+                labels,
+                "Enter / Y Trash   Esc / N Cancel",
+            )
+        }
+    };
+    let extra = u16::from(matches!(dialog, Dialog::Rename(_)));
+    let w = (width - 4).min(64);
+    let h = lines.len() as u16 + extra + 5;
+    let x = (width - w) / 2;
+    let y = (height - h) / 2;
+    let area = Rect::new(x, y, w, h);
+    frame.render_widget(Clear, area);
+    frame.render_widget(
+        Block::default()
+            .borders(Borders::ALL)
+            .title(format!(" {title} ")),
+        area,
+    );
+    for (i, line) in lines.drain(..).enumerate() {
+        text(
+            frame,
+            x + 2,
+            y + 2 + i as u16,
+            w - 4,
+            truncate(&line, usize::from(w - 4)),
+        );
+    }
+    if let Dialog::Rename(name) = dialog {
+        let capacity = usize::from(w - 12);
+        let chars: Vec<_> = name
+            .chars()
+            .rev()
+            .scan(capacity, |left, ch| {
+                *left = left.checked_sub(ch.width().unwrap_or(0))?;
+                Some(ch)
+            })
+            .collect();
+        let field = format!("Name: {}", chars.iter().rev().collect::<String>());
+        let len = field.width() as u16;
+        text(frame, x + 2, y + h - 4, w - 4, field);
+        frame.set_cursor_position((x + 2 + len, y + h - 4));
+    }
+    text(frame, x + 2, y + h - 2, w - 4, Line::styled(actions, quiet));
+}
+
+#[derive(Default)]
+pub struct PreviewLayout {
+    width: u16,
+    entries: Vec<PreviewEntry>,
+}
+
+struct PreviewEntry {
+    role: Option<Span<'static>>,
+    body: Paragraph<'static>,
+    height: usize,
+}
+
+impl PreviewLayout {
+    fn new(preview: &Preview, colors: bool, width: u16) -> Self {
+        let body_width = width - 4;
+        let entries = preview
+            .messages
+            .iter()
+            .map(|message| {
+                let role = match message.kind {
+                    Kind::User => Some(("You", Color::Rgb(184, 213, 231))),
+                    Kind::Assistant => Some(("Pi", Color::Rgb(196, 217, 188))),
+                    Kind::Tools | Kind::Notice => None,
+                }
+                .map(|(name, tone)| {
+                    Span::styled(name, color(colors, tone).add_modifier(Modifier::BOLD))
+                });
+                let mut lines = Vec::new();
+                if role.is_some() {
+                    if let Some(name) = &message.skill {
+                        lines.push(Line::styled(
+                            format!("Skill · {name}"),
+                            color(colors, Color::LightMagenta),
+                        ));
+                    }
+                    markdown(&message.body, colors, usize::from(body_width), &mut lines);
+                    if message.truncated {
+                        lines.push(Line::styled(
+                            "… Open in Pi for the rest.",
+                            color(colors, MUTED),
+                        ));
+                    }
+                } else {
+                    lines.push(Line::styled(message.body.clone(), color(colors, MUTED)));
+                }
+                let body = Paragraph::new(lines).wrap(Wrap { trim: false });
+                let height =
+                    body.line_count(body_width).max(1) + if role.is_some() { 2 } else { 0 };
+                PreviewEntry { role, body, height }
+            })
+            .collect();
+        Self { width, entries }
+    }
+
+    fn draw(&self, frame: &mut Frame, area: Rect, offset: &mut u16, colors: bool) {
+        let height = self
+            .entries
+            .iter()
+            .map(|entry| entry.height + 1)
+            .sum::<usize>()
+            .saturating_sub(1);
+        let max_scroll = height.saturating_sub(usize::from(area.height));
+        *offset = usize::from(*offset).min(max_scroll) as u16;
+        let top = usize::from(*offset);
+        let bottom = top + usize::from(area.height);
+        let border = color(colors, PREVIEW_BORDER);
+        let screen_y = |row| area.y + (row - top) as u16;
+        let mut start = 0;
+        for entry in &self.entries {
+            if start >= bottom {
+                break;
+            }
+            let end = start + entry.height;
+            if end > top {
+                let framed = entry.role.is_some();
+                let body_start = start + usize::from(framed);
+                let body_end = end - usize::from(framed);
+                let visible_start = body_start.max(top);
+                let visible_end = body_end.min(bottom);
+                if let Some(role) = &entry.role {
+                    if start >= top {
+                        let line = Line::from(vec![
+                            Span::styled("╭─ ", border),
+                            role.clone(),
+                            Span::styled(
+                                format!(
+                                    " {}╮",
+                                    "─".repeat(usize::from(area.width) - role.width() - 5)
+                                ),
+                                border,
+                            ),
+                        ]);
+                        text(frame, area.x, screen_y(start), area.width, line);
+                    }
+                    for y in visible_start..visible_end {
+                        text(frame, area.x, screen_y(y), 1, Line::styled("│", border));
+                        text(
+                            frame,
+                            area.right() - 1,
+                            screen_y(y),
+                            1,
+                            Line::styled("│", border),
+                        );
+                    }
+                    if (top..bottom).contains(&body_end) {
+                        let line = format!("╰{}╯", "─".repeat(usize::from(area.width) - 2));
+                        text(
+                            frame,
+                            area.x,
+                            screen_y(body_end),
+                            area.width,
+                            Line::styled(line, border),
+                        );
+                    }
+                }
+                if visible_start < visible_end {
+                    frame.render_widget(
+                        entry
+                            .body
+                            .clone()
+                            .scroll(((visible_start - body_start) as u16, 0)),
+                        Rect::new(
+                            area.x + 2,
+                            screen_y(visible_start),
+                            area.width - 4,
+                            (visible_end - visible_start) as u16,
+                        ),
+                    );
+                }
+            }
+            start = end + 1;
+        }
+    }
+}
+
+fn markdown(body: &str, colors: bool, width: usize, out: &mut Vec<Line<'static>>) {
+    let mut spans = Vec::new();
+    let mut style = Style::default();
+    let mut stack = Vec::new();
+    let mut lists = Vec::new();
+    let mut table = None;
+    let mut quote = 0;
+    let mut code = false;
+    let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
+    for (event, range) in Parser::new_ext(body, options).into_offset_iter() {
+        match event {
+            Event::Start(
+                tag @ (Tag::Strong | Tag::Emphasis | Tag::Heading { .. } | Tag::Strikethrough),
+            ) => {
+                stack.push(style);
+                style = style.add_modifier(match tag {
+                    Tag::Emphasis => Modifier::ITALIC,
+                    Tag::Strikethrough => Modifier::CROSSED_OUT,
+                    _ => Modifier::BOLD,
+                });
+            }
+            Event::End(
+                TagEnd::Strong | TagEnd::Emphasis | TagEnd::Heading(_) | TagEnd::Strikethrough,
+            ) => {
+                style = stack.pop().unwrap_or_default();
+                if matches!(event, Event::End(TagEnd::Heading(_))) {
+                    push_line(out, &mut spans);
+                }
+            }
+            Event::Start(Tag::List(start)) => lists.push(start),
+            Event::End(TagEnd::List(_)) => {
+                lists.pop();
+            }
+            Event::Start(Tag::Item) => {
+                push_line(out, &mut spans);
+                let bullet = if let Some(Some(n)) = lists.last_mut() {
+                    let bullet = format!("{n}. ");
+                    *n += 1;
+                    bullet
+                } else {
+                    "• ".into()
+                };
+                spans.push(Span::raw(format!(
+                    "{}{bullet}",
+                    "  ".repeat(lists.len().saturating_sub(1))
+                )));
+            }
+            Event::Start(Tag::BlockQuote(_)) => quote += 1,
+            Event::End(TagEnd::BlockQuote(_)) => quote -= 1,
+            Event::Start(Tag::CodeBlock(_)) => {
+                code = true;
+                push_line(out, &mut spans);
+            }
+            Event::End(TagEnd::CodeBlock) => {
+                code = false;
+                push_line(out, &mut spans);
+            }
+            Event::Start(Tag::Table(align)) => {
+                push_line(out, &mut spans);
+                table = Some(MarkdownTable {
+                    align,
+                    rows: Vec::new(),
+                    row: Vec::new(),
+                    source: &body[range],
+                });
+            }
+            Event::End(TagEnd::TableCell) => {
+                if let Some(table) = &mut table {
+                    table.row.push(std::mem::take(&mut spans));
+                }
+            }
+            Event::End(TagEnd::TableHead | TagEnd::TableRow) => {
+                if let Some(table) = &mut table {
+                    table.rows.push(std::mem::take(&mut table.row));
+                }
+            }
+            Event::End(TagEnd::Table) => {
+                if let Some(table) = table.take() {
+                    table.render(width, color(colors, RULE), out);
+                }
+            }
+            Event::End(TagEnd::Paragraph | TagEnd::Item) => push_line(out, &mut spans),
+            Event::SoftBreak | Event::HardBreak => push_line(out, &mut spans),
+            Event::Code(text) => spans.push(Span::styled(
+                text.into_string(),
+                style
+                    .patch(color(colors, Color::LightMagenta))
+                    .add_modifier(Modifier::UNDERLINED),
+            )),
+            Event::Text(text) | Event::Html(text) | Event::InlineHtml(text) => {
+                if code {
+                    for row in text.lines() {
+                        out.push(Line::styled(
+                            format!("  {}", row.replace('\t', "    ")),
+                            color(colors, MUTED),
+                        ));
+                    }
+                } else {
+                    if quote > 0 && spans.is_empty() {
+                        spans.push(Span::styled("│ ".repeat(quote), color(colors, RULE)));
+                    }
+                    spans.push(Span::styled(
+                        text.into_string().replace('\t', "    "),
+                        style,
+                    ));
+                }
+            }
+            Event::Rule => {
+                push_line(out, &mut spans);
+                out.push(Line::styled("────────", color(colors, RULE)));
+            }
+            _ => {}
+        }
+    }
+    push_line(out, &mut spans);
+}
+
+struct MarkdownTable<'a> {
+    align: Vec<Alignment>,
+    rows: Vec<Vec<Vec<Span<'static>>>>,
+    row: Vec<Vec<Span<'static>>>,
+    source: &'a str,
+}
+
+impl MarkdownTable<'_> {
+    fn render(self, width: usize, rule: Style, out: &mut Vec<Line<'static>>) {
+        let count = self.align.len();
+        if count == 0 {
+            return;
+        }
+        let mut columns = vec![2; count];
+        for row in &self.rows {
+            for (column, cell) in columns.iter_mut().zip(row) {
+                *column = (*column).max(cell.iter().map(Span::width).sum());
+            }
+        }
+        let limits: Vec<_> = columns.iter().map(|&n| n.min(4)).collect();
+        let budget = width.saturating_sub((count - 1) * 3);
+        if limits.iter().sum::<usize>() > budget {
+            out.extend(self.source.lines().map(|line| Line::raw(line.to_owned())));
+            return;
+        }
+        for _ in budget..columns.iter().sum() {
+            if let Some(i) = (0..count)
+                .filter(|&i| columns[i] > limits[i])
+                .max_by_key(|&i| columns[i])
+            {
+                columns[i] -= 1;
+            }
+        }
+        for (n, row) in self.rows.into_iter().enumerate() {
+            let parts: Vec<_> = row
+                .into_iter()
+                .zip(&columns)
+                .map(|(cell, &width)| wrap_cell(cell, width))
+                .collect();
+            for line in 0..parts.iter().map(Vec::len).max().unwrap_or(0) {
+                let mut spans = Vec::new();
+                for (i, (&width, align)) in columns.iter().zip(&self.align).enumerate() {
+                    let cell = parts.get(i).and_then(|cell| cell.get(line));
+                    let used = cell.map_or(0, |cell| cell.iter().map(Span::width).sum());
+                    let spare = width.saturating_sub(used);
+                    let before = match align {
+                        Alignment::Right => spare,
+                        Alignment::Center => spare / 2,
+                        _ => 0,
+                    };
+                    if i > 0 {
+                        spans.push(Span::styled(" │ ", rule));
+                    }
+                    if before > 0 {
+                        spans.push(Span::raw(" ".repeat(before)));
+                    }
+                    if let Some(cell) = cell {
+                        spans.extend(cell.iter().cloned());
+                    }
+                    if i + 1 != count && spare > before {
+                        spans.push(Span::raw(" ".repeat(spare - before)));
+                    }
+                }
+                out.push(Line::from(spans));
+            }
+            if n == 0 {
+                let divider = columns
+                    .iter()
+                    .map(|&width| "─".repeat(width))
+                    .collect::<Vec<_>>()
+                    .join("─┼─");
+                out.push(Line::styled(divider, rule));
+            }
+        }
+    }
+}
+
+fn wrap_cell(cell: Vec<Span<'static>>, width: usize) -> Vec<Vec<Span<'static>>> {
+    let mut out = vec![Vec::new()];
+    let mut used = 0;
+    for span in cell {
+        let mut text = String::new();
+        for ch in span.content.chars() {
+            let cells = ch.width().unwrap_or(0);
+            if used + cells > width {
+                if !text.is_empty() {
+                    out.last_mut()
+                        .unwrap()
+                        .push(Span::styled(std::mem::take(&mut text), span.style));
+                }
+                out.push(Vec::new());
+                used = 0;
+            }
+            text.push(ch);
+            used += cells;
+        }
+        if !text.is_empty() {
+            out.last_mut().unwrap().push(Span::styled(text, span.style));
+        }
+    }
+    out
+}
+
+fn push_line(out: &mut Vec<Line<'static>>, spans: &mut Vec<Span<'static>>) {
+    if !spans.is_empty() {
+        out.push(Line::from(std::mem::take(spans)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wraps_and_aligns_table_cells_or_keeps_the_source() {
+        let body = "| Name | Qty |\n| --- | ---: |\n| **Long name** | 12 |\n| 短 | 3 |\n";
+        let mut lines = Vec::new();
+        markdown(body, false, 12, &mut lines);
+        let rendered: Vec<_> = lines.iter().map(ToString::to_string).collect();
+        assert!(rendered.iter().any(|line| line.contains('┼')));
+        let dividers: Vec<_> = rendered
+            .iter()
+            .filter_map(|line| line.split_once('│').map(|(prefix, _)| prefix.width()))
+            .collect();
+        assert_eq!(dividers, vec![7; 4]);
+        assert!(rendered.iter().any(|line| line.ends_with("│   3")));
+        assert!(lines.iter().all(|line| line.width() <= 12));
+        lines.clear();
+        markdown(body, false, 6, &mut lines);
+        assert_eq!(lines.first().unwrap().to_string(), "| Name | Qty |");
+    }
+}
