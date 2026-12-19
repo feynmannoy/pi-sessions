@@ -348,6 +348,7 @@ impl Manager {
         &self,
         root: &Path,
         session: Option<&Session>,
+        cwd: Option<&Path>,
         resume: bool,
         mut on_wait: impl FnMut(usize) -> io::Result<()>,
     ) -> io::Result<()> {
@@ -370,7 +371,10 @@ impl Manager {
             "-n",
             "pi",
         ]);
-        if let Some(cwd) = session.map(|item| &item.cwd).filter(|cwd| cwd.is_dir()) {
+        if let Some(cwd) = cwd
+            .or_else(|| session.map(|item| item.cwd.as_path()))
+            .filter(|cwd| cwd.is_dir())
+        {
             new.arg("-c").arg(cwd);
         }
         new.arg("-e")

@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn home(path: &OsStr) -> PathBuf {
+pub(crate) fn home(path: &OsStr) -> PathBuf {
     let path = Path::new(path);
     if let (Ok(rest), Some(dir)) = (path.strip_prefix("~"), std::env::home_dir()) {
         dir.join(rest)

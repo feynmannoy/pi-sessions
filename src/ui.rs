@@ -1,5 +1,5 @@
 use crate::{
-    App, Dialog, Row,
+    App, Dialog, NewDialog, Row,
     session::{Kind, Model, Preview},
 };
 use chrono::{DateTime, Local};
@@ -466,20 +466,32 @@ fn draw_dialog(
     height: u16,
     quiet: Style,
 ) {
+    let mut field = None;
+    let mut error = None;
     let (title, mut lines, actions) = match dialog {
-        Dialog::Rename(_) => (
-            "Rename session".into(),
-            app.current()
-                .map(|item| vec![item.title.clone()])
-                .unwrap_or_default(),
-            "Enter Save   Esc Cancel",
-        ),
-        Dialog::New => {
-            let directory = app
-                .current()
-                .map(|item| item.cwd.clone())
-                .or_else(|| std::env::current_dir().ok())
-                .unwrap_or_default();
+        Dialog::Rename(name) => {
+            field = Some(("Name: ", name.as_str()));
+            (
+                "Rename session".into(),
+                app.current()
+                    .map(|item| vec![item.title.clone()])
+                    .unwrap_or_default(),
+                "Enter Save   Esc Cancel",
+            )
+        }
+        Dialog::New(NewDialog::Edit {
+            directory,
+            error: message,
+        }) => {
+            field = Some(("Directory: ", directory.as_str()));
+            error = message.as_deref();
+            (
+                "Start new session?".into(),
+                Vec::new(),
+                "Enter Confirm directory   Esc Cancel",
+            )
+        }
+        Dialog::New(NewDialog::Confirm { directory }) => {
             let project = directory
                 .file_name()
                 .unwrap_or(directory.as_os_str())
@@ -511,7 +523,7 @@ fn draw_dialog(
             )
         }
     };
-    let extra = u16::from(matches!(dialog, Dialog::Rename(_)));
+    let extra = u16::from(field.is_some()) + u16::from(error.is_some());
     let w = (width - 4).min(64);
     let h = lines.len() as u16 + extra + 5;
     let x = (width - w) / 2;
@@ -524,18 +536,20 @@ fn draw_dialog(
             .title(format!(" {title} ")),
         area,
     );
-    for (i, line) in lines.drain(..).enumerate() {
+    let mut row = y + 2;
+    for line in lines.drain(..) {
         text(
             frame,
             x + 2,
-            y + 2 + i as u16,
+            row,
             w - 4,
             truncate(&line, usize::from(w - 4)),
         );
+        row += 1;
     }
-    if let Dialog::Rename(name) = dialog {
-        let capacity = usize::from(w - 12);
-        let chars: Vec<_> = name
+    if let Some((label, value)) = field {
+        let capacity = usize::from(w.saturating_sub(4).saturating_sub(label.width() as u16));
+        let chars: Vec<_> = value
             .chars()
             .rev()
             .scan(capacity, |left, ch| {
@@ -543,10 +557,25 @@ fn draw_dialog(
                 Some(ch)
             })
             .collect();
-        let field = format!("Name: {}", chars.iter().rev().collect::<String>());
-        let len = field.width() as u16;
-        text(frame, x + 2, y + h - 4, w - 4, field);
-        frame.set_cursor_position((x + 2 + len, y + h - 4));
+        let rendered = format!("{label}{}", chars.iter().rev().collect::<String>());
+        let len = rendered.width() as u16;
+        text(frame, x + 2, row, w - 4, rendered);
+        frame.set_cursor_position((x + 2 + len, row));
+        row += 1;
+    }
+    if let Some(message) = error {
+        let style = if app.colors {
+            Style::default().fg(Color::LightRed)
+        } else {
+            Style::default().add_modifier(Modifier::BOLD)
+        };
+        text(
+            frame,
+            x + 2,
+            row,
+            w - 4,
+            Line::styled(truncate(message, usize::from(w - 4)), style),
+        );
     }
     text(frame, x + 2, y + h - 2, w - 4, Line::styled(actions, quiet));
 }

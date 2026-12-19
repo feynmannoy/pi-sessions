@@ -30,6 +30,7 @@ enum Action {
     Visit(String),
     Launch {
         session: Option<Session>,
+        cwd: Option<PathBuf>,
         open: bool,
     },
 }
@@ -50,8 +51,18 @@ enum Row {
     More,
 }
 
+enum NewDialog {
+    Edit {
+        directory: String,
+        error: Option<String>,
+    },
+    Confirm {
+        directory: PathBuf,
+    },
+}
+
 enum Dialog {
-    New,
+    New(NewDialog),
     Rename(String),
     Trash(Vec<Session>),
 }
@@ -113,6 +124,21 @@ impl App {
         self.current()
             .map(|session| session.file.path.clone())
             .or_else(|| self.current_live().map(|window| window.path.clone()))
+    }
+
+    fn new_session_directory(&self) -> PathBuf {
+        self.current()
+            .map(|session| session.cwd.clone())
+            .or_else(|| {
+                self.current_live().and_then(|window| {
+                    FileKey::read(window.path.clone())
+                        .ok()
+                        .and_then(session::metadata)
+                        .map(|session| session.cwd)
+                })
+            })
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_default()
     }
 
     fn rebuild_rows(&mut self) {
@@ -397,20 +423,59 @@ impl App {
                     self.dialog = None;
                 } else if fits {
                     match dialog {
-                        Dialog::New if key.code == KeyCode::Enter => {
-                            let session = self.current().cloned();
-                            if session
-                                .as_ref()
-                                .is_some_and(|session| !session.cwd.is_dir())
-                            {
-                                self.status =
-                                    "Cannot start: the project directory no longer exists.".into();
-                                self.dialog = None;
-                            } else {
-                                return Ok(Action::Launch {
-                                    session,
-                                    open: false,
-                                });
+                        Dialog::New(new) => {
+                            let mut transition = None;
+                            match new {
+                                NewDialog::Edit { directory, error } => match key.code {
+                                    KeyCode::Enter => match resolve_new_directory(directory) {
+                                        Ok(path) => {
+                                            transition =
+                                                Some(NewDialog::Confirm { directory: path });
+                                        }
+                                        Err(message) => *error = Some(message),
+                                    },
+                                    KeyCode::Backspace => {
+                                        directory.pop();
+                                        *error = None;
+                                    }
+                                    KeyCode::Char('u')
+                                        if key.modifiers.contains(KeyModifiers::CONTROL) =>
+                                    {
+                                        directory.clear();
+                                        *error = None;
+                                    }
+                                    KeyCode::Char(ch)
+                                        if !key.modifiers.intersects(
+                                            KeyModifiers::CONTROL | KeyModifiers::ALT,
+                                        ) && !ch.is_control()
+                                            && directory.chars().count() < 4096 =>
+                                    {
+                                        directory.push(ch);
+                                        *error = None;
+                                    }
+                                    _ => {}
+                                },
+                                NewDialog::Confirm { directory } if key.code == KeyCode::Enter => {
+                                    if directory.is_dir() {
+                                        return Ok(Action::Launch {
+                                            session: None,
+                                            cwd: Some(directory.clone()),
+                                            open: false,
+                                        });
+                                    }
+                                    let message = format!(
+                                        "Cannot start: directory does not exist: {}",
+                                        directory.display()
+                                    );
+                                    transition = Some(NewDialog::Edit {
+                                        directory: directory.display().to_string(),
+                                        error: Some(message),
+                                    });
+                                }
+                                _ => {}
+                            }
+                            if let Some(next) = transition {
+                                *new = next;
                             }
                         }
                         Dialog::Trash(targets)
@@ -481,7 +546,10 @@ impl App {
             }
             match key.code {
                 KeyCode::Char('a') if self.pending.is_none() => {
-                    self.dialog = Some(Dialog::New);
+                    self.dialog = Some(Dialog::New(NewDialog::Edit {
+                        directory: self.new_session_directory().display().to_string(),
+                        error: None,
+                    }));
                     continue;
                 }
                 KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
@@ -584,6 +652,7 @@ impl App {
                 KeyCode::Enter | KeyCode::Char('o' | 'l') => {
                     return Ok(Action::Launch {
                         session: Some(session.clone()),
+                        cwd: None,
                         open: true,
                     });
                 }
@@ -628,6 +697,25 @@ impl App {
             }
         }
     }
+}
+
+fn resolve_new_directory(input: &str) -> Result<PathBuf, String> {
+    let input = input.trim();
+    if input.is_empty() {
+        return Err("Directory cannot be empty.".into());
+    }
+    let expanded = ops::home(std::ffi::OsStr::new(input));
+    let path = if expanded.is_absolute() {
+        expanded
+    } else {
+        std::env::current_dir()
+            .map_err(|error| format!("Cannot resolve directory: {error}"))?
+            .join(expanded)
+    };
+    if !path.is_dir() {
+        return Err(format!("Directory does not exist: {}", path.display()));
+    }
+    Ok(path)
 }
 
 pub fn run_cli(program: &str) -> std::process::ExitCode {
@@ -760,13 +848,13 @@ fn browse(terminal: &mut DefaultTerminal, root: PathBuf, manager: tmux::Manager)
         let result = match action {
             Action::Quit => manager.leave(),
             Action::Visit(window) => manager.visit(&window),
-            Action::Launch { session, open } => {
+            Action::Launch { session, cwd, open } => {
                 let label = if open {
                     "Opening session…"
                 } else {
                     "Starting new session…"
                 };
-                manager.open(&root, session.as_ref(), open, |tick| {
+                manager.open(&root, session.as_ref(), cwd.as_deref(), open, |tick| {
                     let frames = ['◝', '◞', '◟', '◜'];
                     app.dialog = None;
                     app.opening = Some((label, frames[tick % frames.len()]));
@@ -780,5 +868,33 @@ fn browse(terminal: &mut DefaultTerminal, root: PathBuf, manager: tmux::Manager)
             .map_or(String::new(), |error| error.to_string());
         revealed = app.revealed;
         marked = app.marked;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_existing_directory() {
+        let directory = tempfile::tempdir().unwrap();
+        let resolved = resolve_new_directory(directory.path().to_str().unwrap()).unwrap();
+        assert_eq!(resolved, directory.path());
+    }
+
+    #[test]
+    fn rejects_missing_directory() {
+        let directory = tempfile::tempdir().unwrap();
+        let missing = directory.path().join("missing");
+        let error = resolve_new_directory(missing.to_str().unwrap()).unwrap_err();
+        assert!(error.contains("does not exist"), "{error}");
+    }
+
+    #[test]
+    fn rejects_empty_directory() {
+        assert_eq!(
+            resolve_new_directory("   ").unwrap_err(),
+            "Directory cannot be empty."
+        );
     }
 }
