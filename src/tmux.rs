@@ -45,6 +45,106 @@ fn run(args: &[&str]) -> io::Result<String> {
     checked(output(command().args(args))?)
 }
 
+fn raw(args: &[&str]) -> io::Result<Vec<u8>> {
+    let output = output(command().args(args))?;
+    if output.status.success() {
+        Ok(output.stdout)
+    } else {
+        let detail = single_line(&String::from_utf8_lossy(&output.stderr));
+        Err(io::Error::other(if detail.is_empty() {
+            format!("tmux exited: {}", output.status)
+        } else {
+            detail
+        }))
+    }
+}
+
+const NAME: &str = "pis";
+const TARGET: &str = "=pis";
+const FORMAT: &str = "#{session_id}\t#{window_id}";
+const KEY_TABLE: &str = "pis-managed";
+const ROOT_OPTION: &str = "@pis-root";
+const PICKER_ROOT_OPTION: &str = "@pis-picker-root";
+
+fn without_newline(bytes: &[u8]) -> &[u8] {
+    bytes.strip_suffix(b"\n").unwrap_or(bytes)
+}
+
+fn session_root_marker() -> io::Result<Option<Vec<u8>>> {
+    let result = output(command().args(["show-options", "-qv", "-t", NAME, ROOT_OPTION]))?;
+    let value = without_newline(&result.stdout);
+    Ok((!value.is_empty()).then(|| value.to_vec()))
+}
+
+fn window_root_marker() -> io::Result<Option<(String, Vec<u8>)>> {
+    let raw = raw(&[
+        "list-windows",
+        "-t",
+        TARGET,
+        "-F",
+        &format!("#{{window_id}}\t#{{{PICKER_ROOT_OPTION}}}"),
+    ])?;
+    Ok(raw.split(|byte| *byte == b'\n').find_map(|line| {
+        let tab = line.iter().position(|byte| *byte == b'\t')?;
+        let root = &line[tab + 1..];
+        (!root.is_empty()).then(|| {
+            (
+                String::from_utf8_lossy(&line[..tab]).into_owned(),
+                root.to_vec(),
+            )
+        })
+    }))
+}
+
+fn root_from_picker_command(command: &str) -> Option<Vec<u8>> {
+    let command = command.trim().trim_matches('"');
+    let (_, after) = command.split_once("--pis-picker ")?;
+    let root = after.trim().trim_matches('"').trim_matches('\'');
+    (!root.is_empty()).then(|| root.as_bytes().to_vec())
+}
+
+fn command_root_marker() -> io::Result<Option<(String, Vec<u8>)>> {
+    let raw = raw(&[
+        "list-panes",
+        "-t",
+        TARGET,
+        "-F",
+        "#{window_id}\t#{pane_start_command}",
+    ])?;
+    Ok(raw.split(|byte| *byte == b'\n').find_map(|line| {
+        let tab = line.iter().position(|byte| *byte == b'\t')?;
+        let command = String::from_utf8_lossy(&line[tab + 1..]);
+        let root = root_from_picker_command(&command)?;
+        Some((String::from_utf8_lossy(&line[..tab]).into_owned(), root))
+    }))
+}
+
+fn path_from_bytes(bytes: &[u8]) -> PathBuf {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        PathBuf::from(std::ffi::OsStr::from_bytes(bytes))
+    }
+    #[cfg(not(unix))]
+    {
+        PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
+    }
+}
+
+fn set_root_markers(session: &str, picker: &str, root: &Path) -> io::Result<()> {
+    checked(output(
+        command()
+            .args(["set-option", "-t", session, ROOT_OPTION])
+            .arg(root),
+    )?)?;
+    checked(output(
+        command()
+            .args(["set-option", "-w", "-t", picker, PICKER_ROOT_OPTION])
+            .arg(root),
+    )?)?;
+    Ok(())
+}
+
 fn forward_environment(command: &mut Command) {
     // tmux may have been started before the current PATH or Pi configuration was set.
     for name in ["PATH", "PI_CODING_AGENT_DIR", "PI_OFFLINE", "NO_COLOR"] {
@@ -57,30 +157,42 @@ fn forward_environment(command: &mut Command) {
 }
 
 pub fn enter(root: &Path, explicit_root: bool) -> io::Result<()> {
-    const NAME: &str = "pis";
-    const TARGET: &str = "=pis";
-    const FORMAT: &str = "#{session_id}\t#{window_id}";
-    const KEY_TABLE: &str = "pis-managed";
     let existing = output(command().args(["has-session", "-t", TARGET]))?;
-    let ids = if existing.status.success() {
-        let stored = output(command().args(["show-options", "-qv", "-t", NAME, "@pis-root"]))?;
-        if !stored.status.success() {
-            return checked(stored).map(|_| ());
-        }
-        let stored = stored.stdout.strip_suffix(b"\n").unwrap_or(&stored.stdout);
-        if stored.is_empty() {
-            return Err(io::Error::other(
-                "tmux session 'pis' already exists and is not managed by pis",
-            ));
-        }
+    let (ids, effective_root) = if existing.status.success() {
+        let session_marker = session_root_marker()?;
+        let window_marker = window_root_marker()?;
+        let command_marker = command_root_marker()?;
+        let stored = session_marker
+            .or_else(|| window_marker.as_ref().map(|(_, root)| root.clone()))
+            .or_else(|| command_marker.as_ref().map(|(_, root)| root.clone()))
+            .ok_or_else(|| {
+                io::Error::other("tmux session 'pis' already exists and is not managed by pis")
+            })?;
         if explicit_root && stored != root.as_os_str().as_encoded_bytes() {
             return Err(io::Error::other(format!(
                 "tmux session 'pis' is already using {}; cannot open {} in a second session",
-                String::from_utf8_lossy(stored),
+                String::from_utf8_lossy(&stored),
                 root.display()
             )));
         }
-        run(&["display-message", "-p", "-t", "pis:sessions", FORMAT])?
+        let effective_root = path_from_bytes(&stored);
+        let picker = window_marker
+            .map(|(id, _)| id)
+            .or_else(|| command_marker.map(|(id, _)| id))
+            .map_or_else(
+                || {
+                    run(&[
+                        "display-message",
+                        "-p",
+                        "-t",
+                        "pis:sessions",
+                        "#{window_id}",
+                    ])
+                },
+                Ok,
+            )?;
+        let ids = run(&["display-message", "-p", "-t", &picker, FORMAT])?;
+        (ids, effective_root)
     } else {
         let mut hash = DefaultHasher::new();
         root.hash(&mut hash);
@@ -117,17 +229,14 @@ pub fn enter(root: &Path, explicit_root: bool) -> io::Result<()> {
             new.arg(env::current_exe()?).arg("--pis-picker").arg(root);
             checked(output(&mut new)?)?
         };
-        checked(output(
-            command()
-                .args(["set-option", "-t", NAME, "@pis-root"])
-                .arg(root),
-        )?)?;
-        ids
+        (ids, root.to_path_buf())
     };
     let (session, picker) = ids
         .trim_end()
         .split_once('\t')
         .ok_or_else(|| io::Error::other("could not identify the pis tmux window"))?;
+    // Heal missing markers on every entry so a managed picker never becomes unusable.
+    set_root_markers(session, picker, &effective_root)?;
     run(&["set-option", "-w", "-t", picker, "automatic-rename", "off"])?;
     run(&["set-option", "-t", session, "destroy-unattached", "off"])?;
     run(&["set-option", "-u", "-t", session, "prefix"])?;
@@ -331,5 +440,27 @@ impl Manager {
             }
             thread::sleep(Duration::from_millis(120));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_picker_command_and_roots() {
+        assert_eq!(
+            root_from_picker_command("/tmp/pis --pis-picker /tmp/sessions").as_deref(),
+            Some(&b"/tmp/sessions"[..])
+        );
+        assert_eq!(
+            root_from_picker_command("exec /tmp/pis --pis-picker '/tmp/with space'").as_deref(),
+            Some(&b"/tmp/with space"[..])
+        );
+        assert_eq!(
+            root_from_picker_command("\"exec /tmp/pis --pis-picker /tmp/sessions\"").as_deref(),
+            Some(&b"/tmp/sessions"[..])
+        );
+        assert_eq!(root_from_picker_command("sleep 60"), None);
     }
 }
