@@ -241,11 +241,12 @@ pub fn enter(root: &Path, explicit_root: bool) -> io::Result<()> {
     run(&["set-option", "-t", session, "destroy-unattached", "off"])?;
     run(&["set-option", "-u", "-t", session, "prefix"])?;
     run(&["set-option", "-u", "-t", session, "prefix2"])?;
+    run(&["bind-key", "-T", KEY_TABLE, "C-q", "detach-client"])?;
     run(&[
         "bind-key",
         "-T",
         KEY_TABLE,
-        "C-q",
+        "C-l",
         "select-window",
         "-t",
         picker,
