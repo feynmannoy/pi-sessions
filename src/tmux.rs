@@ -224,6 +224,8 @@ pub fn enter(root: &Path, explicit_root: bool) -> io::Result<()> {
     set_root_markers(session, picker, &effective_root)?;
     run(&["set-option", "-w", "-t", picker, "automatic-rename", "off"])?;
     run(&["set-option", "-t", session, "destroy-unattached", "off"])?;
+    // Pi needs extended keys for modified Enter; older tmux versions ignore this option.
+    run(&["set-option", "-gq", "extended-keys", "on"])?;
     run(&["set-option", "-t", session, "status", "off"])?;
     run(&["set-option", "-t", session, "prefix", "None"])?;
     for key in ["C-q", "C-l"] {
