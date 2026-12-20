@@ -3,7 +3,6 @@ use std::{
     collections::HashMap,
     env,
     ffi::OsString,
-    hash::{DefaultHasher, Hash, Hasher},
     io,
     path::{Path, PathBuf},
     process::{Command, Output},
@@ -12,7 +11,13 @@ use std::{
 };
 
 fn command() -> Command {
-    Command::new("tmux")
+    let mut command = Command::new("tmux");
+    // Attach as a separate client in the caller's pane, not to the caller's server.
+    command
+        .args(["-L", "pis", "-f", "/dev/null"])
+        .env_remove("TMUX")
+        .env_remove("TMUX_PANE");
+    command
 }
 
 fn output(command: &mut Command) -> io::Result<Output> {
@@ -62,7 +67,6 @@ fn raw(args: &[&str]) -> io::Result<Vec<u8>> {
 const NAME: &str = "pis";
 const TARGET: &str = "=pis";
 const FORMAT: &str = "#{session_id}\t#{window_id}";
-const KEY_TABLE: &str = "pis-managed";
 const ROOT_OPTION: &str = "@pis-root";
 const PICKER_ROOT_OPTION: &str = "@pis-picker-root";
 
@@ -194,41 +198,22 @@ pub fn enter(root: &Path, explicit_root: bool) -> io::Result<()> {
         let ids = run(&["display-message", "-p", "-t", &picker, FORMAT])?;
         (ids, effective_root)
     } else {
-        let mut hash = DefaultHasher::new();
-        root.hash(&mut hash);
-        let legacy = format!("pis-{:016x}", hash.finish());
-        let target = format!("={legacy}");
-        let ids = if output(command().args(["has-session", "-t", &target]))?
-            .status
-            .success()
-        {
-            let ids = run(&[
-                "display-message",
-                "-p",
-                "-t",
-                &format!("{legacy}:sessions"),
-                FORMAT,
-            ])?;
-            run(&["rename-session", "-t", &target, NAME])?;
-            ids
-        } else {
-            let mut new = command();
-            new.args([
-                "new-session",
-                "-dP",
-                "-F",
-                FORMAT,
-                "-s",
-                NAME,
-                "-n",
-                "sessions",
-                "-c",
-            ])
-            .arg(env::current_dir()?);
-            forward_environment(&mut new);
-            new.arg(env::current_exe()?).arg("--pis-picker").arg(root);
-            checked(output(&mut new)?)?
-        };
+        let mut new = command();
+        new.args([
+            "new-session",
+            "-dP",
+            "-F",
+            FORMAT,
+            "-s",
+            NAME,
+            "-n",
+            "sessions",
+            "-c",
+        ])
+        .arg(env::current_dir()?);
+        forward_environment(&mut new);
+        new.arg(env::current_exe()?).arg("--pis-picker").arg(root);
+        let ids = checked(output(&mut new)?)?;
         (ids, root.to_path_buf())
     };
     let (session, picker) = ids
@@ -239,27 +224,15 @@ pub fn enter(root: &Path, explicit_root: bool) -> io::Result<()> {
     set_root_markers(session, picker, &effective_root)?;
     run(&["set-option", "-w", "-t", picker, "automatic-rename", "off"])?;
     run(&["set-option", "-t", session, "destroy-unattached", "off"])?;
-    run(&["set-option", "-u", "-t", session, "prefix"])?;
-    run(&["set-option", "-u", "-t", session, "prefix2"])?;
-    run(&["bind-key", "-T", KEY_TABLE, "C-q", "detach-client"])?;
-    run(&[
-        "bind-key",
-        "-T",
-        KEY_TABLE,
-        "C-l",
-        "select-window",
-        "-t",
-        picker,
-    ])?;
-    run(&["set-option", "-t", session, "key-table", KEY_TABLE])?;
+    run(&["set-option", "-t", session, "status", "off"])?;
+    run(&["set-option", "-t", session, "prefix", "None"])?;
+    for key in ["C-q", "C-l"] {
+        run(&["bind-key", "-n", key, "select-window", "-t", picker])?;
+    }
     run(&["select-window", "-t", picker])?;
-    if env::var_os("TMUX").is_some() {
-        run(&["switch-client", "-t", session])?;
-    } else {
-        let status = command().args(["attach-session", "-t", session]).status()?;
-        if !status.success() {
-            return Err(io::Error::other(format!("tmux exited: {status}")));
-        }
+    let status = command().args(["attach-session", "-t", session]).status()?;
+    if !status.success() {
+        return Err(io::Error::other(format!("tmux exited: {status}")));
     }
     Ok(())
 }
@@ -324,24 +297,17 @@ impl Manager {
     }
 
     pub fn leave(&self) -> io::Result<()> {
-        let info = run(&[
+        let client = run(&[
             "display-message",
             "-p",
             "-t",
             &self.picker,
-            "#{client_name}\t#{client_last_session}",
+            "#{client_name}",
         ])?;
-        let (client, last) = info
-            .trim_end_matches('\n')
-            .split_once('\t')
-            .unwrap_or_default();
-        if client.is_empty() {
-            return Ok(());
+        let client = client.trim_end_matches('\n');
+        if !client.is_empty() {
+            run(&["detach-client", "-t", client])?;
         }
-        if !last.is_empty() && run(&["switch-client", "-c", client, "-l"]).is_ok() {
-            return Ok(());
-        }
-        run(&["detach-client", "-t", client])?;
         Ok(())
     }
 
