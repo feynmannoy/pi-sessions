@@ -1,6 +1,7 @@
 use crate::{
     App, Dialog, NewDialog, Row,
     session::{Kind, Model, Preview},
+    tmux::WindowState,
 };
 use chrono::{DateTime, Local};
 use pulldown_cmark::{Alignment, Event, Options, Parser, Tag, TagEnd};
@@ -55,6 +56,14 @@ fn chip(enabled: bool, fg: Color, bg: Color) -> Style {
         style.fg(fg).bg(bg)
     } else {
         style.add_modifier(Modifier::REVERSED)
+    }
+}
+
+fn window_state(colors: bool, state: WindowState, spinner: char) -> Span<'static> {
+    match state {
+        WindowState::Idle => Span::raw("  "),
+        WindowState::Working => Span::styled(format!("{spinner} "), color(colors, AMBER_SOFT)),
+        WindowState::Complete => Span::styled("✓ ", color(colors, MINT_TEXT)),
     }
 }
 
@@ -164,6 +173,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, windows: &HashMap<Model, u64>) {
                     divider - 2,
                     Line::from(vec![
                         Span::styled(if selected { ">  " } else { "   " }, label),
+                        window_state(app.colors, app.live[index].state, app.spinner),
                         Span::raw(app.live[index].title.clone()),
                     ]),
                 );
@@ -229,6 +239,10 @@ pub fn draw(frame: &mut Frame, app: &mut App, windows: &HashMap<Model, u64>) {
                         Line::from(vec![
                             Span::styled(if selected { ">" } else { " " }, title_style),
                             Span::styled(mark, if selected { title_style } else { quiet }),
+                            app.active.get(&session.file.path).map_or_else(
+                                || Span::raw(""),
+                                |window| window_state(app.colors, window.state, app.spinner),
+                            ),
                             Span::styled(session.title.clone(), title_style),
                         ]),
                     );

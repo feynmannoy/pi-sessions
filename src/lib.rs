@@ -71,6 +71,7 @@ struct LiveWindow {
     path: PathBuf,
     id: String,
     title: String,
+    state: tmux::WindowState,
 }
 
 struct App {
@@ -93,6 +94,7 @@ struct App {
     preview_layout: ui::PreviewLayout,
     status: String,
     opening: Option<(&'static str, char)>,
+    spinner: char,
     active: HashMap<PathBuf, tmux::ActiveWindow>,
     live: Vec<LiveWindow>,
     marked: HashSet<PathBuf>,
@@ -170,6 +172,7 @@ impl App {
                         path: path.clone(),
                         id: window.id.clone(),
                         title,
+                        state: window.state,
                     });
                 }
             }
@@ -370,7 +373,8 @@ impl App {
         manager: &tmux::Manager,
     ) -> io::Result<Action> {
         let mut dirty = true;
-        let mut last_checked = Instant::now();
+        let started = Instant::now();
+        let mut last_checked = started;
         loop {
             dirty |= self.collect();
             if let Ok(updated) = catalogue.try_recv() {
@@ -387,6 +391,14 @@ impl App {
                     self.rebuild_rows();
                     dirty = true;
                 }
+            }
+            let spinner = spinner_frame((started.elapsed().as_millis() / 180) as usize);
+            if self.spinner != spinner {
+                self.spinner = spinner;
+                dirty |= self
+                    .active
+                    .values()
+                    .any(|window| window.state == tmux::WindowState::Working);
             }
             if dirty {
                 terminal.draw(|frame| ui::draw(frame, self, windows))?;
@@ -798,6 +810,11 @@ fn run(program: &str) -> io::Result<()> {
     tmux::enter(&root, overridden.is_some())
 }
 
+fn spinner_frame(tick: usize) -> char {
+    let frames = ['◝', '◞', '◟', '◜'];
+    frames[tick % frames.len()]
+}
+
 fn browse(terminal: &mut DefaultTerminal, root: PathBuf, manager: tmux::Manager) -> io::Result<()> {
     let pi = Pi {
         session_dir: Some(root.clone()),
@@ -835,6 +852,7 @@ fn browse(terminal: &mut DefaultTerminal, root: PathBuf, manager: tmux::Manager)
             preview_layout: ui::PreviewLayout::default(),
             status,
             opening: None,
+            spinner: spinner_frame(0),
             active: manager.active()?,
             live: Vec::new(),
             marked,
@@ -855,9 +873,8 @@ fn browse(terminal: &mut DefaultTerminal, root: PathBuf, manager: tmux::Manager)
                     "Starting new session…"
                 };
                 manager.open(&root, session.as_ref(), cwd.as_deref(), open, |tick| {
-                    let frames = ['◝', '◞', '◟', '◜'];
                     app.dialog = None;
-                    app.opening = Some((label, frames[tick % frames.len()]));
+                    app.opening = Some((label, spinner_frame(tick)));
                     terminal.draw(|frame| ui::draw(frame, &mut app, &windows))?;
                     Ok(())
                 })

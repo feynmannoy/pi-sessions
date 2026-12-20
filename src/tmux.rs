@@ -246,10 +246,18 @@ pub fn prepare_pi_window() -> io::Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum WindowState {
+    Idle,
+    Working,
+    Complete,
+}
+
 #[derive(PartialEq, Eq)]
 pub struct ActiveWindow {
     pub id: String,
     pub entered: u128,
+    pub state: WindowState,
 }
 
 pub struct Manager {
@@ -274,19 +282,25 @@ impl Manager {
             "-t",
             &self.session,
             "-F",
-            "#{window_id}\t#{@pis-entered}\t#{@pis-file}",
+            "#{window_id}\t#{@pis-entered}\t#{@pis-state}\t#{@pis-file}",
         ])?;
         Ok(list
             .lines()
             .filter_map(|line| {
                 let (id, rest) = line.split_once('\t')?;
-                let (entered, file) = rest.split_once('\t')?;
+                let (entered, rest) = rest.split_once('\t')?;
+                let (state, file) = rest.split_once('\t')?;
                 (!file.is_empty()).then(|| {
                     (
                         PathBuf::from(file),
                         ActiveWindow {
                             id: id.to_owned(),
                             entered: entered.parse().unwrap_or_default(),
+                            state: match state {
+                                "working" => WindowState::Working,
+                                "complete" => WindowState::Complete,
+                                _ => WindowState::Idle,
+                            },
                         },
                     )
                 })
@@ -405,7 +419,18 @@ impl Manager {
             .as_millis()
             .to_string();
         run(&["set-option", "-w", "-t", window, "@pis-entered", &entered])?;
-        run(&["select-window", "-t", window])?;
+        run(&[
+            "select-window",
+            "-t",
+            window,
+            ";",
+            "if-shell",
+            "-F",
+            "-t",
+            window,
+            "#{==:#{@pis-state},complete}",
+            &format!("set-option -wu -t {window} @pis-state"),
+        ])?;
         // tmux retains the picker screen for the return trip. Refresh its index on return.
         loop {
             let selected = run(&["display-message", "-p", "-t", &self.session, "#{window_id}"])?;
