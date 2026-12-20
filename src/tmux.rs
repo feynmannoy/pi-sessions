@@ -69,6 +69,8 @@ const TARGET: &str = "=pis";
 const FORMAT: &str = "#{session_id}\t#{window_id}";
 const ROOT_OPTION: &str = "@pis-root";
 const PICKER_ROOT_OPTION: &str = "@pis-picker-root";
+const PICKER_OPTION: &str = "@pis-picker";
+const START_TIMEOUT: Duration = Duration::from_secs(12);
 
 fn without_newline(bytes: &[u8]) -> &[u8] {
     bytes.strip_suffix(b"\n").unwrap_or(bytes)
@@ -110,6 +112,7 @@ fn root_from_picker_command(command: &str) -> Option<Vec<u8>> {
 fn command_root_marker() -> io::Result<Option<(String, Vec<u8>)>> {
     let raw = raw(&[
         "list-panes",
+        "-s",
         "-t",
         TARGET,
         "-F",
@@ -160,7 +163,24 @@ fn forward_environment(command: &mut Command) {
     }
 }
 
+fn outer_tmux_supports_sync() -> bool {
+    let (Some(_), Some(pane)) = (env::var_os("TMUX"), env::var_os("TMUX_PANE")) else {
+        return false;
+    };
+    // A pane reports 0 or 1 if its server understands synchronized output.
+    // Older servers return an empty value for this format.
+    Command::new("tmux")
+        .args(["display-message", "-p", "-t"])
+        .arg(pane)
+        .arg("#{synchronized_output_flag}")
+        .output()
+        .is_ok_and(|output| {
+            output.status.success() && matches!(&output.stdout[..], b"0\n" | b"1\n")
+        })
+}
+
 pub fn enter(root: &Path, explicit_root: bool) -> io::Result<()> {
+    let cwd = env::current_dir()?;
     let existing = output(command().args(["has-session", "-t", TARGET]))?;
     let (ids, effective_root) = if existing.status.success() {
         let session_marker = session_root_marker()?;
@@ -180,22 +200,28 @@ pub fn enter(root: &Path, explicit_root: bool) -> io::Result<()> {
             )));
         }
         let effective_root = path_from_bytes(&stored);
-        let picker = window_marker
-            .map(|(id, _)| id)
-            .or_else(|| command_marker.map(|(id, _)| id))
-            .map_or_else(
-                || {
-                    run(&[
-                        "display-message",
-                        "-p",
-                        "-t",
-                        "pis:sessions",
-                        "#{window_id}",
-                    ])
-                },
-                Ok,
-            )?;
-        let ids = run(&["display-message", "-p", "-t", &picker, FORMAT])?;
+        let ids = if let Some(picker) = window_marker.or(command_marker).map(|(id, _)| id) {
+            run(&["display-message", "-p", "-t", &picker, FORMAT])?
+        } else {
+            let mut new = command();
+            new.args([
+                "new-window",
+                "-dP",
+                "-F",
+                FORMAT,
+                "-t",
+                "pis:",
+                "-n",
+                "sessions",
+                "-c",
+            ])
+            .arg(&cwd);
+            forward_environment(&mut new);
+            new.arg(env::current_exe()?)
+                .arg("--pis-picker")
+                .arg(&effective_root);
+            checked(output(&mut new)?)?
+        };
         (ids, effective_root)
     } else {
         let mut new = command();
@@ -210,7 +236,7 @@ pub fn enter(root: &Path, explicit_root: bool) -> io::Result<()> {
             "sessions",
             "-c",
         ])
-        .arg(env::current_dir()?);
+        .arg(&cwd);
         forward_environment(&mut new);
         new.arg(env::current_exe()?).arg("--pis-picker").arg(root);
         let ids = checked(output(&mut new)?)?;
@@ -222,6 +248,7 @@ pub fn enter(root: &Path, explicit_root: bool) -> io::Result<()> {
         .ok_or_else(|| io::Error::other("could not identify the pis tmux window"))?;
     // Heal missing markers on every entry so a managed picker never becomes unusable.
     set_root_markers(session, picker, &effective_root)?;
+    run(&["set-option", "-t", session, PICKER_OPTION, picker])?;
     run(&["set-option", "-w", "-t", picker, "automatic-rename", "off"])?;
     run(&["set-option", "-t", session, "destroy-unattached", "off"])?;
     // Match Pi's keyboard protocol; older tmux versions ignore unsupported options.
@@ -233,7 +260,15 @@ pub fn enter(root: &Path, explicit_root: bool) -> io::Result<()> {
         run(&["bind-key", "-n", key, "select-window", "-t", picker])?;
     }
     run(&["select-window", "-t", picker])?;
-    let status = command().args(["attach-session", "-t", session]).status()?;
+    let mut attach = command();
+    // Preserve Pi's frame boundaries when the client is itself a tmux pane.
+    if outer_tmux_supports_sync() {
+        attach.args(["-T", "sync"]);
+    }
+    let status = attach
+        .args(["attach-session", "-t", session, "-c"])
+        .arg(&cwd)
+        .status()?;
     if !status.success() {
         return Err(io::Error::other(format!("tmux exited: {status}")));
     }
@@ -274,6 +309,22 @@ impl Manager {
             session: session.trim_end().into(),
             picker: picker.trim_end().into(),
         })
+    }
+
+    pub fn directory(&self) -> io::Result<PathBuf> {
+        let cwd = raw(&[
+            "display-message",
+            "-p",
+            "-t",
+            &self.picker,
+            "#{session_path}",
+        ])?;
+        let cwd = path_from_bytes(without_newline(&cwd));
+        if cwd.is_absolute() {
+            Ok(cwd)
+        } else {
+            env::current_dir()
+        }
     }
 
     pub fn active(&self) -> io::Result<HashMap<PathBuf, ActiveWindow>> {
@@ -334,7 +385,7 @@ impl Manager {
         session: Option<&Session>,
         cwd: Option<&Path>,
         resume: bool,
-        mut on_wait: impl FnMut(usize) -> io::Result<()>,
+        mut on_wait: impl FnMut(Option<usize>) -> io::Result<bool>,
     ) -> io::Result<()> {
         if resume
             && let Some(session) = session
@@ -378,6 +429,26 @@ impl Manager {
         let mut last_screen = Vec::new();
         let mut last_change = started;
         loop {
+            let elapsed = started.elapsed();
+            let tick = elapsed
+                .checked_sub(Duration::from_millis(120))
+                .map(|elapsed| (elapsed.as_millis() / 180) as usize);
+            let update = tick.filter(|_| tick != last_tick);
+            last_tick = tick;
+            let abort = match on_wait(update) {
+                Ok(true) => Some(io::Error::other("Cancelled Pi startup.")),
+                Ok(false) if elapsed >= START_TIMEOUT => Some(io::Error::other(format!(
+                    "Pi did not become ready within {} seconds.",
+                    START_TIMEOUT.as_secs()
+                ))),
+                Ok(false) => None,
+                Err(error) => Some(error),
+            };
+            if let Some(error) = abort {
+                // Only close the window created by this launch, not another running Pi.
+                let _ = self.close(window);
+                return Err(error);
+            }
             let pane = output(command().args(["capture-pane", "-p", "-t", window]))?;
             if !pane.status.success() {
                 let detail =
@@ -398,13 +469,6 @@ impl Manager {
                     || first.elapsed() >= Duration::from_millis(750)
                 {
                     break;
-                }
-            }
-            if let Some(elapsed) = started.elapsed().checked_sub(Duration::from_millis(120)) {
-                let tick = (elapsed.as_millis() / 180) as usize;
-                if last_tick != Some(tick) {
-                    on_wait(tick)?;
-                    last_tick = Some(tick);
                 }
             }
             thread::sleep(Duration::from_millis(35));

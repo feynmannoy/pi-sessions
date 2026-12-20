@@ -1,12 +1,11 @@
 use serde_json::Value;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     fs::{self, File},
-    io::{self, BufRead, BufReader},
+    io::{self, BufRead, BufReader, Seek, SeekFrom},
     path::{Path, PathBuf},
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
-use walkdir::WalkDir;
 
 const DAY: Duration = Duration::from_secs(86_400);
 const RECENT: Duration = Duration::from_secs(3 * 86_400);
@@ -42,21 +41,101 @@ impl FileKey {
     }
 }
 
-pub fn discover(root: &Path) -> Vec<FileKey> {
-    let mut files: Vec<_> = WalkDir::new(root)
-        .into_iter()
-        .filter_map(Result::ok)
-        .filter(|entry| {
-            entry.file_type().is_file() && entry.path().extension().is_some_and(|x| x == "jsonl")
-        })
-        .filter_map(|entry| FileKey::read(entry.into_path()).ok())
-        .collect();
-    files.sort_unstable_by(|a, b| {
-        b.modified
-            .cmp(&a.modified)
-            .then_with(|| a.path.cmp(&b.path))
-    });
-    files
+#[derive(Default)]
+pub struct Discovery {
+    directories: HashMap<PathBuf, Directory>,
+    sorted: Vec<FileKey>,
+    last_full_scan: Option<Instant>,
+}
+
+struct Directory {
+    modified: SystemTime,
+    children: Vec<PathBuf>,
+    files: Vec<FileKey>,
+}
+
+impl Discovery {
+    pub fn files(&mut self, root: &Path, refresh: &HashSet<PathBuf>) -> Vec<FileKey> {
+        // New files change their containing directory's mtime, but appends do not.
+        // Recheck recent and explicitly loaded files on each return, and periodically
+        // recheck the full archive for changes made by other processes.
+        let full = self
+            .last_full_scan
+            .is_none_or(|last| last.elapsed() >= Duration::from_secs(60));
+        if full {
+            self.last_full_scan = Some(Instant::now());
+        }
+        let mut seen = HashSet::new();
+        let mut pending = vec![root.to_owned()];
+        let mut changed = false;
+        while let Some(path) = pending.pop() {
+            let Ok(modified) = fs::metadata(&path).and_then(|info| info.modified()) else {
+                continue;
+            };
+            let directory = self.directories.get(&path);
+            if full || directory.is_none_or(|dir| dir.modified != modified) {
+                let Ok(entries) = fs::read_dir(&path) else {
+                    continue;
+                };
+                let mut files = Vec::new();
+                let mut children = Vec::new();
+                for entry in entries.flatten() {
+                    let Ok(kind) = entry.file_type() else {
+                        continue;
+                    };
+                    let path = entry.path();
+                    if kind.is_dir() {
+                        children.push(path);
+                    } else if kind.is_file()
+                        && path.extension().is_some_and(|ext| ext == "jsonl")
+                        && let Ok(file) = FileKey::read(path)
+                    {
+                        files.push(file);
+                    }
+                }
+                self.directories.insert(
+                    path.clone(),
+                    Directory {
+                        modified,
+                        children,
+                        files,
+                    },
+                );
+                changed = true;
+            } else if let Some(dir) = self.directories.get_mut(&path) {
+                dir.files.retain_mut(|file| {
+                    if !file.recent() && !refresh.contains(&file.path) {
+                        return true;
+                    }
+                    if let Ok(current) = FileKey::read(file.path.clone()) {
+                        changed |= *file != current;
+                        *file = current;
+                        true
+                    } else {
+                        changed = true;
+                        false
+                    }
+                });
+            }
+            pending.extend(self.directories[&path].children.iter().cloned());
+            seen.insert(path);
+        }
+        changed |= seen.len() != self.directories.len();
+        if changed {
+            self.directories.retain(|path, _| seen.contains(path));
+            self.sorted = self
+                .directories
+                .values()
+                .flat_map(|dir| dir.files.iter().cloned())
+                .collect();
+            self.sorted.sort_unstable_by(|a, b| {
+                b.modified
+                    .cmp(&a.modified)
+                    .then_with(|| a.path.cmp(&b.path))
+            });
+        }
+        self.sorted.clone()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -239,7 +318,7 @@ impl Preview {
 struct Entry {
     id: Option<String>,
     parent: Option<String>,
-    message: Option<Message>,
+    message: Option<u64>,
     tools: Vec<String>,
     model: Option<Model>,
     tokens: Option<u64>,
@@ -248,7 +327,7 @@ struct Entry {
 }
 
 impl Entry {
-    fn from(value: &Value) -> Self {
+    fn from(value: &Value, offset: u64) -> Self {
         let mut entry = Self {
             id: value["id"].as_str().map(str::to_owned),
             parent: value["parentId"].as_str().map(str::to_owned),
@@ -265,30 +344,8 @@ impl Entry {
                 let role = string(&msg["role"]);
                 if matches!(role, "user" | "assistant") {
                     let text = content(msg);
-                    let (skill, text) = if role == "user" {
-                        skill(&text).map_or((None, text.as_str()), |(name, tail)| {
-                            (Some(single_line(name)), tail)
-                        })
-                    } else {
-                        (None, text.as_str())
-                    };
-                    let text = text.trim_matches('\n');
-                    if !text.trim().is_empty() || skill.is_some() {
-                        let mut chars = text
-                            .chars()
-                            .filter(|&ch| !ch.is_control() || ch == '\n' || ch == '\t');
-                        let kind = if role == "user" {
-                            Kind::User
-                        } else {
-                            Kind::Assistant
-                        };
-                        let body = chars.by_ref().take(BODY_LIMIT).collect();
-                        entry.message = Some(Message {
-                            kind,
-                            body,
-                            skill,
-                            truncated: chars.next().is_some(),
-                        });
+                    if !text.trim().is_empty() || (role == "user" && skill(&text).is_some()) {
+                        entry.message = Some(offset);
                     }
                 }
                 if role == "assistant" {
@@ -324,11 +381,40 @@ impl Entry {
     }
 }
 
+fn preview_message(value: &Value) -> Message {
+    let msg = &value["message"];
+    let user = msg["role"] == "user";
+    let text = content(msg);
+    let (skill, text) = if user {
+        skill(&text).map_or((None, text.as_str()), |(name, tail)| {
+            (Some(single_line(name)), tail)
+        })
+    } else {
+        (None, text.as_str())
+    };
+    let mut chars = text
+        .trim_matches('\n')
+        .chars()
+        .filter(|&ch| !ch.is_control() || ch == '\n' || ch == '\t');
+    let body = chars.by_ref().take(BODY_LIMIT).collect();
+    Message {
+        kind: if user { Kind::User } else { Kind::Assistant },
+        body,
+        skill,
+        truncated: chars.next().is_some(),
+    }
+}
+
+enum PreviewItem {
+    Text(u64),
+    Tools(Message),
+}
+
 pub fn preview(path: &Path, cancelled: impl Fn() -> bool) -> Option<io::Result<Preview>> {
     let result = (|| -> io::Result<Option<Preview>> {
         let mut reader = BufReader::new(File::open(path)?);
         let mut line = Vec::new();
-        reader.read_until(b'\n', &mut line)?;
+        let mut offset = reader.read_until(b'\n', &mut line)? as u64;
         if json(&line)["type"] != "session" {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -341,12 +427,14 @@ pub fn preview(path: &Path, cancelled: impl Fn() -> bool) -> Option<io::Result<P
                 return Ok(None);
             }
             line.clear();
-            if reader.read_until(b'\n', &mut line)? == 0 {
+            let len = reader.read_until(b'\n', &mut line)?;
+            if len == 0 {
                 break;
             }
             if let value @ Value::Object(_) = json(&line) {
-                entries.push(Entry::from(&value));
+                entries.push(Entry::from(&value, offset));
             }
+            offset += len as u64;
         }
         let mut branch = Vec::new();
         if entries.last().is_some_and(|last| last.id.is_some()) {
@@ -370,6 +458,7 @@ pub fn preview(path: &Path, cancelled: impl Fn() -> bool) -> Option<io::Result<P
             tokens: None,
         };
         let mut tools = Vec::<(String, usize)>::new();
+        let mut items = VecDeque::new();
         let mut explicit_model = false;
         for i in branch {
             if cancelled() {
@@ -387,9 +476,9 @@ pub fn preview(path: &Path, cancelled: impl Fn() -> bool) -> Option<io::Result<P
             if entry.tokens.is_some() {
                 out.tokens = entry.tokens;
             }
-            if let Some(message) = entry.message {
-                flush_tools(&mut out.messages, &mut tools);
-                push(&mut out.messages, message);
+            if let Some(offset) = entry.message {
+                flush_tools(&mut items, &mut tools);
+                push(&mut items, PreviewItem::Text(offset));
             }
             for name in entry.tools {
                 if let Some((_, count)) = tools.iter_mut().find(|(known, _)| *known == name) {
@@ -399,26 +488,39 @@ pub fn preview(path: &Path, cancelled: impl Fn() -> bool) -> Option<io::Result<P
                 }
             }
         }
-        flush_tools(&mut out.messages, &mut tools);
+        flush_tools(&mut items, &mut tools);
+        for item in items {
+            if cancelled() {
+                return Ok(None);
+            }
+            let message = match item {
+                PreviewItem::Text(offset) => {
+                    reader.seek(SeekFrom::Start(offset))?;
+                    line.clear();
+                    reader.read_until(b'\n', &mut line)?;
+                    preview_message(&json(&line))
+                }
+                PreviewItem::Tools(message) => message,
+            };
+            out.messages.push_back(message);
+        }
         if out.messages.is_empty() {
-            push(
-                &mut out.messages,
-                Message::new(Kind::Notice, "No messages to preview.".into()),
-            );
+            out.messages
+                .push_back(Message::new(Kind::Notice, "No messages to preview.".into()));
         }
         Ok(Some(out))
     })();
     result.transpose()
 }
 
-fn push(out: &mut VecDeque<Message>, message: Message) {
+fn push(out: &mut VecDeque<PreviewItem>, item: PreviewItem) {
     if out.len() == 16 {
         out.pop_front();
     }
-    out.push_back(message);
+    out.push_back(item);
 }
 
-fn flush_tools(out: &mut VecDeque<Message>, tools: &mut Vec<(String, usize)>) {
+fn flush_tools(out: &mut VecDeque<PreviewItem>, tools: &mut Vec<(String, usize)>) {
     if !tools.is_empty() {
         let body = tools
             .drain(..)
@@ -431,14 +533,68 @@ fn flush_tools(out: &mut VecDeque<Message>, tools: &mut Vec<(String, usize)>) {
             })
             .collect::<Vec<_>>()
             .join(" · ");
-        push(out, Message::new(Kind::Tools, format!("Tools  {body}")));
+        push(
+            out,
+            PreviewItem::Tools(Message::new(Kind::Tools, format!("Tools  {body}"))),
+        );
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
+    use std::{fs::FileTimes, io::Write};
+
+    #[test]
+    fn discovery_refreshes_loaded_files_and_changed_subdirectories() {
+        let root = tempfile::tempdir().unwrap();
+        let sub = root.path().join("project");
+        fs::create_dir(&sub).unwrap();
+        let old = sub.join("old.jsonl");
+        fs::write(&old, "old").unwrap();
+        File::open(&old)
+            .unwrap()
+            .set_times(FileTimes::new().set_modified(SystemTime::now() - RECENT * 2))
+            .unwrap();
+        let mut discovery = Discovery::default();
+        let first = discovery.files(root.path(), &HashSet::new());
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].size, 3);
+
+        fs::write(&old, "updated").unwrap();
+        let refreshed = discovery.files(root.path(), &HashSet::from([old.clone()]));
+        assert_eq!(refreshed[0].size, 7);
+
+        let new = sub.join("new.jsonl");
+        fs::write(&new, "new").unwrap();
+        fs::remove_file(old).unwrap();
+        let refreshed = discovery.files(root.path(), &HashSet::new());
+        assert_eq!(refreshed.len(), 1);
+        assert_eq!(refreshed[0].path, new);
+    }
+
+    #[test]
+    fn preview_keeps_the_last_sixteen_items_and_the_branch_footer() {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        writeln!(file, r#"{{"type":"session","cwd":"/tmp/project"}}"#).unwrap();
+        writeln!(
+            file,
+            r#"{{"type":"model_change","id":"0","provider":"fixture","modelId":"kept"}}"#
+        )
+        .unwrap();
+        for id in 1..=22 {
+            writeln!(file, "{}", serde_json::json!({
+                "type": "message", "id": id.to_string(), "parentId": (id-1).to_string(),
+                "message": {"role": "assistant", "content": format!("message {id}"), "usage": {"totalTokens": id}}
+            })).unwrap();
+        }
+        let preview = preview(file.path(), || false).unwrap().unwrap();
+        assert_eq!(preview.messages.len(), 16);
+        assert_eq!(preview.messages.front().unwrap().body, "message 7");
+        assert_eq!(preview.messages.back().unwrap().body, "message 22");
+        assert_eq!(preview.model.unwrap().name, "kept");
+        assert_eq!(preview.tokens, Some(22));
+    }
 
     #[test]
     fn reads_latest_title_and_active_branch_context() {

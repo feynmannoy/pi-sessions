@@ -7,14 +7,14 @@ mod worker;
 use crate::{
     ops::Pi,
     session::{FileKey, Model, Preview, Session},
-    worker::{Index, IndexCache, PreviewCache, Previews},
+    worker::{DiscoveryCache, Index, IndexCache, PreviewCache, Previews},
 };
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::DefaultTerminal;
 use std::{
     collections::{HashMap, HashSet},
     io::{self, IsTerminal},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         mpsc::{self, Receiver},
@@ -54,10 +54,12 @@ enum Row {
 enum NewDialog {
     Edit {
         directory: String,
+        base: PathBuf,
         error: Option<String>,
     },
     Confirm {
         directory: PathBuf,
+        base: PathBuf,
     },
 }
 
@@ -128,7 +130,7 @@ impl App {
             .or_else(|| self.current_live().map(|window| window.path.clone()))
     }
 
-    fn new_session_directory(&self) -> PathBuf {
+    fn new_session_directory(&self, base: &Path) -> PathBuf {
         self.current()
             .map(|session| session.cwd.clone())
             .or_else(|| {
@@ -139,8 +141,7 @@ impl App {
                         .map(|session| session.cwd)
                 })
             })
-            .or_else(|| std::env::current_dir().ok())
-            .unwrap_or_default()
+            .unwrap_or_else(|| base.to_owned())
     }
 
     fn rebuild_rows(&mut self) {
@@ -220,7 +221,7 @@ impl App {
         self.selected = self.selected.min(self.positions.len().saturating_sub(1));
     }
 
-    fn collect(&mut self) -> bool {
+    fn collect(&mut self, mut refresh_preview: bool) -> bool {
         let mut dirty = false;
         while let Ok(batch) = self.index.batches.try_recv() {
             let was_more = self.revealing && matches!(self.current_row(), Some(Row::More));
@@ -268,6 +269,7 @@ impl App {
                         .find(|session| session.file.path == updated.file.path)
                 {
                     *session = updated;
+                    refresh_preview = true;
                     self.sessions.sort_unstable_by(|a, b| {
                         b.file
                             .modified
@@ -280,12 +282,25 @@ impl App {
                 dirty = true;
             }
         }
-        let desired = self.current().map(|session| session.file.clone());
+        let desired = self.current().map(|session| {
+            if !refresh_preview
+                && let Some(file) = &self.desired
+                && file.path == session.file.path
+            {
+                file.clone()
+            } else {
+                FileKey::read(session.file.path.clone()).unwrap_or_else(|_| session.file.clone())
+            }
+        });
         if self.desired != desired {
+            if self.desired.as_ref().map(|file| &file.path)
+                != desired.as_ref().map(|file| &file.path)
+            {
+                self.preview = None;
+                self.preview_layout = ui::PreviewLayout::default();
+                self.offset = 0;
+            }
             self.desired = desired;
-            self.preview = None;
-            self.preview_layout = ui::PreviewLayout::default();
-            self.offset = 0;
             if let Some(file) = &self.desired {
                 self.previews.select(file);
             } else {
@@ -376,12 +391,13 @@ impl App {
         let started = Instant::now();
         let mut last_checked = started;
         loop {
-            dirty |= self.collect();
+            let refresh = last_checked.elapsed() >= Duration::from_millis(750);
+            dirty |= self.collect(refresh);
             if let Ok(updated) = catalogue.try_recv() {
                 *windows = updated;
                 dirty = true;
             }
-            if last_checked.elapsed() >= Duration::from_millis(750) {
+            if refresh {
                 last_checked = Instant::now();
                 if let Ok(active) = manager.active()
                     && self.active != active
@@ -438,14 +454,22 @@ impl App {
                         Dialog::New(new) => {
                             let mut transition = None;
                             match new {
-                                NewDialog::Edit { directory, error } => match key.code {
-                                    KeyCode::Enter => match resolve_new_directory(directory) {
-                                        Ok(path) => {
-                                            transition =
-                                                Some(NewDialog::Confirm { directory: path });
+                                NewDialog::Edit {
+                                    directory,
+                                    base,
+                                    error,
+                                } => match key.code {
+                                    KeyCode::Enter => {
+                                        match resolve_new_directory(directory, base) {
+                                            Ok(path) => {
+                                                transition = Some(NewDialog::Confirm {
+                                                    directory: path,
+                                                    base: base.clone(),
+                                                });
+                                            }
+                                            Err(message) => *error = Some(message),
                                         }
-                                        Err(message) => *error = Some(message),
-                                    },
+                                    }
                                     KeyCode::Backspace => {
                                         directory.pop();
                                         *error = None;
@@ -467,7 +491,9 @@ impl App {
                                     }
                                     _ => {}
                                 },
-                                NewDialog::Confirm { directory } if key.code == KeyCode::Enter => {
+                                NewDialog::Confirm { directory, base }
+                                    if key.code == KeyCode::Enter =>
+                                {
                                     if directory.is_dir() {
                                         return Ok(Action::Launch {
                                             session: None,
@@ -481,6 +507,7 @@ impl App {
                                     );
                                     transition = Some(NewDialog::Edit {
                                         directory: directory.display().to_string(),
+                                        base: base.clone(),
                                         error: Some(message),
                                     });
                                 }
@@ -558,10 +585,16 @@ impl App {
             }
             match key.code {
                 KeyCode::Char('a') if self.pending.is_none() => {
-                    self.dialog = Some(Dialog::New(NewDialog::Edit {
-                        directory: self.new_session_directory().display().to_string(),
-                        error: None,
-                    }));
+                    match manager.directory() {
+                        Ok(base) => {
+                            self.dialog = Some(Dialog::New(NewDialog::Edit {
+                                directory: self.new_session_directory(&base).display().to_string(),
+                                base,
+                                error: None,
+                            }));
+                        }
+                        Err(error) => self.status = error.to_string(),
+                    }
                     continue;
                 }
                 KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
@@ -711,7 +744,7 @@ impl App {
     }
 }
 
-fn resolve_new_directory(input: &str) -> Result<PathBuf, String> {
+fn resolve_new_directory(input: &str, base: &Path) -> Result<PathBuf, String> {
     let input = input.trim();
     if input.is_empty() {
         return Err("Directory cannot be empty.".into());
@@ -720,9 +753,7 @@ fn resolve_new_directory(input: &str) -> Result<PathBuf, String> {
     let path = if expanded.is_absolute() {
         expanded
     } else {
-        std::env::current_dir()
-            .map_err(|error| format!("Cannot resolve directory: {error}"))?
-            .join(expanded)
+        base.join(expanded)
     };
     if !path.is_dir() {
         return Err(format!("Directory does not exist: {}", path.display()));
@@ -820,6 +851,7 @@ fn browse(terminal: &mut DefaultTerminal, root: PathBuf, manager: tmux::Manager)
         session_dir: Some(root.clone()),
     };
     let metadata: IndexCache = Arc::default();
+    let mut discovery = DiscoveryCache::default();
     let previews: Arc<Mutex<PreviewCache>> = Arc::default();
     let (send_catalogue, catalogue) = mpsc::channel();
     thread::spawn(move || {
@@ -833,7 +865,12 @@ fn browse(terminal: &mut DefaultTerminal, root: PathBuf, manager: tmux::Manager)
     let colors = std::env::var_os("NO_COLOR").is_none();
     loop {
         let mut app = App {
-            index: Index::new(root.clone(), revealed.clone(), metadata.clone()),
+            index: Index::new(
+                root.clone(),
+                revealed.clone(),
+                metadata.clone(),
+                discovery.clone(),
+            ),
             previews: Previews::new(previews.clone()),
             sessions: Vec::new(),
             selected: 0,
@@ -864,7 +901,10 @@ fn browse(terminal: &mut DefaultTerminal, root: PathBuf, manager: tmux::Manager)
         let action = app.run(terminal, &catalogue, &mut windows, &pi, &manager)?;
         restore = app.selected_path();
         let result = match action {
-            Action::Quit => manager.leave(),
+            Action::Quit => {
+                discovery = DiscoveryCache::default();
+                manager.leave()
+            }
             Action::Visit(window) => manager.visit(&window),
             Action::Launch { session, cwd, open } => {
                 let label = if open {
@@ -873,10 +913,17 @@ fn browse(terminal: &mut DefaultTerminal, root: PathBuf, manager: tmux::Manager)
                     "Starting new session…"
                 };
                 manager.open(&root, session.as_ref(), cwd.as_deref(), open, |tick| {
-                    app.dialog = None;
-                    app.opening = Some((label, spinner_frame(tick)));
-                    terminal.draw(|frame| ui::draw(frame, &mut app, &windows))?;
-                    Ok(())
+                    while event::poll(Duration::ZERO)? {
+                        if matches!(event::read()?, Event::Key(key) if key.kind != KeyEventKind::Release && matches!(key.code, KeyCode::Esc | KeyCode::Char('q'))) {
+                            return Ok(true);
+                        }
+                    }
+                    if let Some(tick) = tick {
+                        app.dialog = None;
+                        app.opening = Some((label, spinner_frame(tick)));
+                        terminal.draw(|frame| ui::draw(frame, &mut app, &windows))?;
+                    }
+                    Ok(false)
                 })
             }
         };
@@ -895,22 +942,21 @@ mod tests {
     #[test]
     fn resolves_existing_directory() {
         let directory = tempfile::tempdir().unwrap();
-        let resolved = resolve_new_directory(directory.path().to_str().unwrap()).unwrap();
+        let resolved = resolve_new_directory(".", directory.path()).unwrap();
         assert_eq!(resolved, directory.path());
     }
 
     #[test]
     fn rejects_missing_directory() {
         let directory = tempfile::tempdir().unwrap();
-        let missing = directory.path().join("missing");
-        let error = resolve_new_directory(missing.to_str().unwrap()).unwrap_err();
+        let error = resolve_new_directory("missing", directory.path()).unwrap_err();
         assert!(error.contains("does not exist"), "{error}");
     }
 
     #[test]
     fn rejects_empty_directory() {
         assert_eq!(
-            resolve_new_directory("   ").unwrap_err(),
+            resolve_new_directory("   ", Path::new("/tmp")).unwrap_err(),
             "Directory cannot be empty."
         );
     }

@@ -1,4 +1,4 @@
-use crate::session::{self, FileKey, Preview, Session};
+use crate::session::{self, Discovery, FileKey, Preview, Session};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
@@ -13,6 +13,7 @@ use std::{
 const PAGE: usize = 16;
 type Metadata = HashMap<PathBuf, (FileKey, Option<Session>)>;
 pub type IndexCache = Arc<Mutex<Metadata>>;
+pub type DiscoveryCache = Arc<Mutex<Discovery>>;
 
 pub struct Batch {
     pub sessions: Vec<Session>,
@@ -27,11 +28,17 @@ pub struct Index {
 }
 
 impl Index {
-    pub fn new(root: PathBuf, revealed: HashSet<PathBuf>, cache: IndexCache) -> Self {
+    pub fn new(
+        root: PathBuf,
+        revealed: HashSet<PathBuf>,
+        cache: IndexCache,
+        discovery: DiscoveryCache,
+    ) -> Self {
         let (next, requests) = mpsc::channel();
         let (results, batches) = mpsc::sync_channel(2);
         thread::spawn(move || {
-            let (initial, older): (Vec<_>, Vec<_>) = session::discover(&root)
+            let files = discovery.lock().unwrap().files(&root, &revealed);
+            let (initial, older): (Vec<_>, Vec<_>) = files
                 .into_iter()
                 .partition(|file| file.recent() || revealed.contains(&file.path));
             let mut initial = initial.into_iter().peekable();
@@ -133,17 +140,23 @@ impl Previews {
                         result.unwrap_or_else(|_| Preview::notice("Session file unavailable.")),
                     )
                 };
-                if !cancelled() {
-                    if file.current() {
+                if cancelled() {
+                    continue;
+                }
+                let preview = match FileKey::read(file.path.clone()) {
+                    Ok(current) if current == file => {
                         let mut cache = cache.lock().unwrap();
                         if cache.len() >= 24 {
                             cache.pop_front();
                         }
                         cache.push_back((file.clone(), preview.clone()));
+                        preview
                     }
-                    if ready.send((file, preview)).is_err() {
-                        break;
-                    }
+                    Ok(_) => continue,
+                    Err(_) => Arc::new(Preview::notice("Session file unavailable.")),
+                };
+                if ready.send((file, preview)).is_err() {
+                    break;
                 }
             }
         });
@@ -195,7 +208,12 @@ mod tests {
             }
         }
         let cache = IndexCache::default();
-        let index = Index::new(directory.path().to_owned(), HashSet::new(), cache.clone());
+        let index = Index::new(
+            directory.path().to_owned(),
+            HashSet::new(),
+            cache.clone(),
+            DiscoveryCache::default(),
+        );
         let wait = Duration::from_secs(2);
         let first = index.batches.recv_timeout(wait).unwrap();
         assert_eq!(first.sessions.len(), 1);
@@ -223,7 +241,12 @@ mod tests {
             )
             .unwrap();
         let cache = IndexCache::default();
-        let index = Index::new(directory.path().to_owned(), HashSet::new(), cache.clone());
+        let index = Index::new(
+            directory.path().to_owned(),
+            HashSet::new(),
+            cache.clone(),
+            DiscoveryCache::default(),
+        );
         let first = index.batches.recv_timeout(Duration::from_secs(2)).unwrap();
         assert!(first.remaining && first.sessions.is_empty());
         assert!(cache.lock().unwrap().is_empty());

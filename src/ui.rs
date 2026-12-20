@@ -496,6 +496,7 @@ fn draw_dialog(
         Dialog::New(NewDialog::Edit {
             directory,
             error: message,
+            ..
         }) => {
             field = Some(("Directory: ", directory.as_str()));
             error = message.as_deref();
@@ -505,7 +506,7 @@ fn draw_dialog(
                 "Enter Confirm directory   Esc Cancel",
             )
         }
-        Dialog::New(NewDialog::Confirm { directory }) => {
+        Dialog::New(NewDialog::Confirm { directory, .. }) => {
             let project = directory
                 .file_name()
                 .unwrap_or(directory.as_os_str())

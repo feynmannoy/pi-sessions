@@ -39,7 +39,9 @@ export default function (pi: ExtensionAPI) {
 				ctx.shutdown();
 				return;
 			}
-			const result = await pi.exec("tmux", ["select-window", "-t", picker]);
+			const current = pane && await pi.exec("tmux", ["display-message", "-p", "-t", pane, "#{@pis-picker}"]);
+			const target = current && current.code === 0 && current.stdout.trim() || picker;
+			const result = await pi.exec("tmux", ["select-window", "-t", target]);
 			if (result.code !== 0) ctx.ui.notify(result.stderr.trim() || "Could not return to pis", "error");
 		},
 	});
