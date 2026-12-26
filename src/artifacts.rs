@@ -12,28 +12,78 @@ const TAIL: u64 = 256 * 1024;
 const HEADER: u64 = 8 * 1024;
 const ITEMS: usize = 64;
 
-#[derive(Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum Target {
     File(PathBuf),
     Url(String),
 }
 
-impl Target {
-    pub fn label(&self) -> String {
-        match self {
-            Self::File(path) => format!("File  {}", path.display()),
-            Self::Url(url) => format!("Web   {url}"),
+pub(crate) struct Artifact {
+    pub target: Target,
+    pub title: String,
+    pub detail: String,
+    pub kind: String,
+}
+
+impl Artifact {
+    fn new(target: Target, label: &str, cwd: &Path) -> Self {
+        let (fallback, detail, kind) = match &target {
+            Target::File(path) => (
+                path.file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy()
+                    .into_owned(),
+                path.strip_prefix(cwd).unwrap_or(path).display().to_string(),
+                path.extension()
+                    .and_then(|ext| ext.to_str())
+                    .map_or_else(|| "Document".into(), str::to_ascii_uppercase),
+            ),
+            Target::Url(url) => (
+                url.split_once("://")
+                    .map_or(url.as_str(), |(_, value)| value)
+                    .to_owned(),
+                url.clone(),
+                "Web".into(),
+            ),
+        };
+        let label = crate::session::single_line(label);
+        let title = if label.is_empty() || label == detail {
+            crate::session::single_line(&fallback)
+        } else {
+            label
+        };
+        Self {
+            target,
+            title,
+            detail: crate::session::single_line(&detail),
+            kind: crate::session::single_line(&kind),
         }
     }
+}
 
+impl Target {
     pub fn open(&self) -> io::Result<()> {
         let argument = match self {
-            Self::File(path) if path.is_file() => path.as_os_str(),
             Self::File(path) => {
-                return Err(io::Error::other(format!(
-                    "File not found: {}",
-                    path.display()
-                )));
+                match path.metadata() {
+                    Ok(metadata) if metadata.is_file() => {}
+                    Ok(_) => {
+                        return Err(io::Error::other(format!("Not a file: {}", path.display())));
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        return Err(io::Error::other(format!(
+                            "File not found: {}",
+                            path.display()
+                        )));
+                    }
+                    Err(error) => {
+                        return Err(io::Error::other(format!(
+                            "Cannot open {}: {error}",
+                            path.display()
+                        )));
+                    }
+                }
+                path.as_os_str()
             }
             Self::Url(url) => url.as_ref(),
         };
@@ -87,7 +137,13 @@ fn target(text: &str, cwd: &Path, markdown_link: bool) -> Option<Target> {
             && !text.chars().any(char::is_whitespace))
         .then(|| Target::Url(text.into()));
     }
-    if text.is_empty() || text.starts_with('#') || text.contains(':') || text.starts_with("//") {
+    if text.is_empty()
+        || text.starts_with('#')
+        || text.contains(':')
+        || text.starts_with("//")
+        || text.ends_with('/')
+        || Path::new(text).file_name().is_none()
+    {
         return None;
     }
     // Plain text must look like a path; avoid turning ordinary prose and dotted identifiers into files.
@@ -129,7 +185,7 @@ fn target(text: &str, cwd: &Path, markdown_link: bool) -> Option<Target> {
     Some(Target::File(cwd.join(expanded)))
 }
 
-fn extract(message: &Value, cwd: &Path) -> Vec<Target> {
+fn extract(message: &Value, cwd: &Path) -> Vec<Artifact> {
     let blocks = message["content"]
         .as_array()
         .into_iter()
@@ -138,36 +194,44 @@ fn extract(message: &Value, cwd: &Path) -> Vec<Target> {
         .filter_map(|block| block["text"].as_str());
     let mut out = Vec::new();
     let mut seen = HashSet::new();
-    let mut push = |item: Option<Target>| {
+    let mut push = |item: Option<Target>, label: &str| {
         if let Some(item) = item
             && out.len() < ITEMS
-            && seen.insert(item.label())
+            && seen.insert(item.clone())
         {
-            out.push(item);
+            out.push(Artifact::new(item, label, cwd));
         }
     };
     for block in message["content"].as_str().into_iter().chain(blocks) {
-        let mut link = false;
+        let mut link: Option<(Option<Target>, String)> = None;
         let mut code_block = false;
         for event in Parser::new(block) {
             match event {
                 Event::Start(Tag::Link { dest_url, .. }) => {
-                    link = true;
-                    push(target(&dest_url, cwd, true));
+                    link = Some((target(&dest_url, cwd, true), String::new()))
                 }
-                Event::End(TagEnd::Link) => link = false,
+                Event::End(TagEnd::Link) => {
+                    if let Some((target, label)) = link.take() {
+                        push(target, &label);
+                    }
+                }
                 Event::Start(Tag::CodeBlock(_)) => code_block = true,
                 Event::End(TagEnd::CodeBlock) => code_block = false,
-                Event::Text(text) if !link && !code_block => {
+                Event::Text(text) | Event::Code(text) if link.is_some() => {
+                    if let Some((_, label)) = &mut link {
+                        label.push_str(&text);
+                    }
+                }
+                Event::Text(text) if !code_block => {
                     for word in text.split_whitespace() {
                         let word = word.trim_matches([
                             '(', ')', '[', ']', '{', '}', '"', '\'', ',', ';', '。', '，', '；',
                             '（', '）', '！', '？',
                         ]);
-                        push(target(word.trim_end_matches('.'), cwd, false));
+                        push(target(word.trim_end_matches('.'), cwd, false), "");
                     }
                 }
-                Event::Code(text) if !link && !code_block => push(target(&text, cwd, false)),
+                Event::Code(text) if !code_block => push(target(&text, cwd, false), ""),
                 _ => {}
             }
         }
@@ -175,7 +239,7 @@ fn extract(message: &Value, cwd: &Path) -> Vec<Target> {
     out
 }
 
-pub(crate) fn read(path: &Path, fallback: &Path) -> io::Result<Vec<Target>> {
+pub(crate) fn read(path: &Path, fallback: &Path) -> io::Result<Vec<Artifact>> {
     let mut file = File::open(path)?;
     let size = file.metadata()?.len();
     let offset = size.saturating_sub(TAIL);
@@ -213,6 +277,29 @@ mod tests {
     use tempfile::NamedTempFile;
 
     #[test]
+    fn rejects_directory_syntax_without_checking_the_filesystem() {
+        let message = json!({"content": "Root `/`, [folder](docs/), `./`, [up](../), [**Report**](docs/report.pdf)"});
+        let items = extract(&message, Path::new("/nonexistent"));
+        assert_eq!(items.len(), 1);
+        assert_eq!(
+            (
+                &items[0].title[..],
+                &items[0].detail[..],
+                &items[0].kind[..]
+            ),
+            ("Report", "docs/report.pdf", "PDF")
+        );
+        assert!(
+            items[0]
+                .target
+                .open()
+                .unwrap_err()
+                .to_string()
+                .starts_with("File not found:")
+        );
+    }
+
+    #[test]
     fn extracts_only_the_newest_final_reply_with_a_fixed_tail_budget() {
         let data = json!({"type":"message","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"`docs/report.md`, [again](docs/report.md) and [Preview](http://localhost:5173). https://example.org/demo.\n\n```\nhttp://internal.invalid\n```"}]}});
         let older = json!({"type":"message","message":{"role":"assistant","content":"http://older.invalid"}});
@@ -223,8 +310,17 @@ mod tests {
             // Sparse prefix: even a huge prior entry cannot grow the reading budget.
             file.seek(SeekFrom::Start(megabytes * 1024 * 1024)).unwrap();
             writeln!(file, "\n{older}\n{tools}\n{data}").unwrap();
+            let items = read(file.path(), Path::new("/fallback")).unwrap();
             assert_eq!(
-                read(file.path(), Path::new("/fallback")).unwrap(),
+                (&items[1].title[..], &items[1].kind[..]),
+                ("Preview", "Web")
+            );
+            assert_eq!(items[0].detail, "docs/report.md");
+            assert_eq!(
+                items
+                    .into_iter()
+                    .map(|item| item.target)
+                    .collect::<Vec<_>>(),
                 vec![
                     Target::File(PathBuf::from("/project/docs/report.md")),
                     Target::Url("http://localhost:5173".into()),

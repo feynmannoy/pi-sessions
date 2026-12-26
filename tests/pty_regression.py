@@ -152,8 +152,28 @@ class Regression(unittest.TestCase):
             self.assertEqual(rig.tmux('display-message', '-p', '-t', pi_id, '#{@pis-picker}').strip(), new_picker)
             rig.tmux('select-window', '-t', pi_id)
             rig.see('PI fixture ready')
-            os.write(fd, b'\x11')
+            os.write(fd, b'\x0c')
             rig.see('recovery fixture')
+
+    def test_reattach_replaces_outdated_picker_without_killing_pi(self):
+        with Rig(self.directory.name) as rig:
+            (rig.root / 'ready').touch()
+            rig.session('upgrade fixture')
+            _, fd = rig.start()
+            rig.see('upgrade fixture')
+            picker = rig.tmux('display-message', '-p', '-t', 'pis:', '#{window_id}').strip()
+            rig.send('Enter')
+            rig.see('PI fixture ready')
+            pi_id = rig.tmux('display-message', '-p', '-t', 'pis:', '#{window_id}').strip()
+            os.write(fd, b'\x1bq')
+            rig.wait(lambda: rig.clients[0][0].poll() is not None)
+            rig.tmux('set-option', '-wu', '-t', picker, '@pis-picker-ui')
+            rig.start()
+            rig.see('upgrade fixture')
+            windows = rig.tmux('list-windows', '-t', 'pis', '-F', '#{window_id}').splitlines()
+            self.assertIn(pi_id, windows)
+            self.assertNotIn(picker, windows)
+            self.assertEqual(len(windows), 2)
 
     def test_refresh_preview_when_file_is_appended(self):
         with Rig(self.directory.name) as rig:
@@ -170,7 +190,7 @@ class Regression(unittest.TestCase):
             with path.open('a') as file:
                 file.write(json.dumps({'type': 'message', 'id': 'reply', 'parentId': 'a',
                                        'message': {'role': 'assistant', 'stopReason': 'stop',
-                                                   'content': '[Preview](http://localhost:5173)'}}) + '\n')
+                                                   'content': '[Preview](http://localhost:5173), `/`, and `docs/missing.md`'}}) + '\n')
             yazi = rig.root / 'bin/yazi'
             yazi.write_text('#!/bin/sh\nstty -icanon -echo\nprintf "YAZI fixture %s\\n" "$(stty size)"\npwd > "$PIS_TEST_ROOT/yazi-cwd"\ndd bs=1 count=1 of=/dev/null 2>/dev/null\n')
             yazi.chmod(0o755)
@@ -179,14 +199,20 @@ class Regression(unittest.TestCase):
             opener.chmod(0o755)
             client, fd = rig.start()
             rig.see('homepage work')
+            self.assertEqual(rig.screen().splitlines()[2].index('│'), 35)
             rig.send('Enter')
             rig.see('PI fixture ready')
             pane = rig.tmux('display-message', '-p', '-t', 'pis:', '#{pane_id}').strip()
             rig.tmux('set-option', '-w', '-t', pane, '@pis-file', str(path))
 
             os.write(fd, b'\x1bo')
-            rig.wait(lambda: b'http://localhost:5173' in rig.output[fd])
+            rig.wait(lambda: b'http://localhost:5173' in rig.output[fd] and b'missing.md' in rig.output[fd])
+            self.assertNotIn(b'File  /', rig.output[fd])
             self.assertFalse((rig.root / 'opened').exists())
+            os.write(fd, b'j\r')
+            rig.wait(lambda: b'File not found:' in rig.output[fd])
+            self.assertFalse((rig.root / 'opened').exists())
+            os.write(fd, b'k')
             redraws = rig.output[fd].count(b'PI fixture ready')
             os.write(fd, b'\r')
             rig.wait(lambda: rig.output[fd].count(b'PI fixture ready') > redraws)
@@ -199,12 +225,12 @@ class Regression(unittest.TestCase):
             rig.wait(lambda: rig.output[fd].count(b'http://localhost:5173') > shown)
             redraws = rig.output[fd].count(b'PI fixture ready')
             # SGR mouse click at the first item in the right popup.
-            os.write(fd, b'\x1b[<0;80;4M\x1b[<0;80;4m' * 2)
+            os.write(fd, b'\x1b[<0;80;7M\x1b[<0;80;7m' * 2)
             rig.wait(lambda: (rig.root / 'opened').exists())
             self.assertEqual((rig.root / 'opened').read_text().strip(), 'http://localhost:5173')
             rig.wait(lambda: rig.output[fd].count(b'PI fixture ready') > redraws)
 
-            os.write(fd, b'\x1br')
+            os.write(fd, b'\x1be')
             rig.wait(lambda: b'YAZI fixture 29 124' in rig.output[fd])
             self.assertEqual(pathlib.Path((rig.root / 'yazi-cwd').read_text().strip()).resolve(),
                              (rig.root / 'a').resolve())
@@ -213,10 +239,10 @@ class Regression(unittest.TestCase):
             rig.wait(lambda: rig.output[fd].count(b'PI fixture ready') > redraws)
 
             os.write(fd, b'\x1bs')
-            rig.wait(lambda: b'q Exit pis' in rig.output[fd])
+            rig.wait(lambda: b'q/Alt+Q' in rig.output[fd])
             self.assertIn(b'Running', rig.output[fd])
-            self.assertIn(b'[a]', rig.output[fd])
-            os.write(fd, b'q')
+            self.assertNotIn(b'[a]', rig.output[fd])
+            os.write(fd, b'\x1bq')
             rig.wait(lambda: client.poll() is not None)
             self.assertEqual(rig.tmux('display-message', '-p', '-t', pane, '#{pane_id}').strip(), pane)
 
@@ -238,7 +264,7 @@ class Regression(unittest.TestCase):
             rig.tmux('set-option', '-w', '-t', first, '@pis-file', str(recent))
 
             os.write(fd, b'\x1bs')
-            rig.wait(lambda: b'q Exit pis' in rig.output[fd])
+            rig.wait(lambda: b'q/Alt+Q' in rig.output[fd])
             self.assertNotIn(b'archived documentation', rig.output[fd])
             os.write(fd, b'\x1b[C')
             rig.wait(lambda: b'Older than 72h' in rig.output[fd])
@@ -246,12 +272,38 @@ class Regression(unittest.TestCase):
             second = rig.wait(lambda: (found := rig.tmux('display-message', '-p', '-t', 'pis:', '#{window_id}').strip()) != first and found)
             rig.tmux('set-option', '-w', '-t', second, '@pis-file', str(old))
 
-            opened = rig.output[fd].count(b'q Exit pis')
+            opened = rig.output[fd].count(b'q/Alt+Q')
             os.write(fd, b'\x1bs')
-            rig.wait(lambda: rig.output[fd].count(b'q Exit pis') > opened)
+            rig.wait(lambda: rig.output[fd].count(b'q/Alt+Q') > opened)
             os.write(fd, b's')
             rig.wait(lambda: rig.tmux('display-message', '-p', '-t', 'pis:', '#{window_id}').strip() == first)
             self.assertEqual(len(rig.tmux('list-windows', '-t', 'pis').splitlines()), 3)
+
+    def test_empty_running_session_is_a_two_line_row_and_alt_q_detaches(self):
+        with Rig(self.directory.name) as rig:
+            (rig.root / 'ready').touch()
+            client, fd = rig.start('b')
+            rig.see('No saved sessions.')
+            rig.send('a', 'Enter', 'Enter')
+            rig.see('PI fixture ready')
+            pane = rig.tmux('display-message', '-p', '-t', 'pis:', '#{pane_id}').strip()
+            self.assertNotIn('C-q', rig.tmux('list-keys', '-T', 'root', 'C-q', check=False))
+            self.assertNotIn('M-r', rig.tmux('list-keys', '-T', 'root', 'M-r', check=False))
+            os.write(fd, b'\x0c')
+            rig.see('No session file yet.')
+            rows = rig.screen().splitlines()
+            title = next(i for i, row in enumerate(rows) if 'New session' in row)
+            self.assertIn('• b', rows[title + 1].split('│')[0])
+            missing = rig.root / 'sessions/session.jsonl'
+            rig.tmux('set-option', '-w', '-t', pane, '@pis-file', str(missing))
+            rig.see('Session file not found.')
+            rig.session('Session file arrived')
+            rig.see('Session file arrived')
+            rig.send('Enter')
+            rig.see('PI fixture ready')
+            os.write(fd, b'\x1bq')
+            rig.wait(lambda: client.poll() is not None)
+            self.assertEqual(rig.tmux('display-message', '-p', '-t', pane, '#{pane_id}').strip(), pane)
 
     def test_new_dialog_uses_reattach_directory(self):
         with Rig(self.directory.name) as rig:

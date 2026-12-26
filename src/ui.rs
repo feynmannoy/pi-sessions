@@ -15,22 +15,29 @@ use ratatui::{
 use std::{
     collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
+    path::Path,
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 const INK: Color = Color::Rgb(55, 37, 16);
-const AMBER: Color = Color::Rgb(236, 199, 131);
-const AMBER_SOFT: Color = Color::Rgb(244, 214, 156);
+pub(crate) const AMBER: Color = Color::Rgb(236, 199, 131);
+pub(crate) const AMBER_SOFT: Color = Color::Rgb(244, 214, 156);
 const MINT: Color = Color::Rgb(150, 200, 185);
 const MINT_INK: Color = Color::Rgb(20, 43, 38);
-const MINT_TEXT: Color = Color::Rgb(168, 216, 201);
+pub(crate) const MINT_TEXT: Color = Color::Rgb(168, 216, 201);
 const MINT_TRACK: Color = Color::Rgb(54, 79, 72);
 const PREVIEW_BORDER: Color = Color::Rgb(86, 97, 109);
-const SELECTED_BG: Color = Color::Rgb(48, 41, 33);
-const SELECTED_TEXT: Color = Color::Rgb(241, 211, 152);
-const SELECTED_DETAIL: Color = Color::Rgb(205, 187, 159);
-const RULE: Color = Color::Rgb(92, 103, 115);
-const MUTED: Color = Color::Rgb(167, 178, 191);
+pub(crate) const SELECTED_BG: Color = Color::Rgb(48, 41, 33);
+pub(crate) const SELECTED_TEXT: Color = Color::Rgb(241, 211, 152);
+pub(crate) const SELECTED_DETAIL: Color = Color::Rgb(205, 187, 159);
+pub(crate) const RULE: Color = Color::Rgb(92, 103, 115);
+pub(crate) const MUTED: Color = Color::Rgb(167, 178, 191);
+pub(crate) const MIN_LIST_WIDTH: u16 = 22;
+pub(crate) const LIST_WIDTH_DIVISOR: u16 = 4;
+
+pub(crate) fn sidebar_width(width: u16) -> u16 {
+    (width / LIST_WIDTH_DIVISOR).max(MIN_LIST_WIDTH).min(width)
+}
 const PROJECTS: [Color; 4] = [
     Color::Rgb(127, 174, 162),
     Color::Rgb(162, 150, 188),
@@ -42,7 +49,7 @@ pub fn fits(width: u16, height: u16) -> bool {
     width >= 50 && height >= 9
 }
 
-fn color(enabled: bool, color: Color) -> Style {
+pub(crate) fn color(enabled: bool, color: Color) -> Style {
     if enabled {
         Style::default().fg(color)
     } else {
@@ -73,10 +80,111 @@ fn project_style(colors: bool, project: &std::path::Path) -> Style {
     color(colors, PROJECTS[hasher.finish() as usize % PROJECTS.len()])
 }
 
-fn text(frame: &mut Frame, x: u16, y: u16, width: u16, text: impl Into<Line<'static>>) {
+pub(crate) fn text(frame: &mut Frame, x: u16, y: u16, width: u16, text: impl Into<Line<'static>>) {
     if width != 0 {
         frame.render_widget(Paragraph::new(text.into()), Rect::new(x, y, width, 1));
     }
+}
+
+pub(crate) struct SessionRow<'a> {
+    pub title: &'a str,
+    pub cwd: &'a Path,
+    pub selected: bool,
+    pub marked: bool,
+    pub state: Option<WindowState>,
+    pub spinner: char,
+}
+
+impl SessionRow<'_> {
+    pub fn title(&self, frame: &mut Frame, area: Rect, colors: bool, key: Option<char>) {
+        if self.selected && colors {
+            frame
+                .buffer_mut()
+                .set_style(area, Style::default().bg(SELECTED_BG));
+        }
+        let style = if self.selected {
+            color(colors, SELECTED_TEXT).add_modifier(Modifier::BOLD)
+        } else {
+            Style::default()
+        };
+        let mut spans = vec![Span::styled(if self.selected { ">" } else { " " }, style)];
+        if self.marked {
+            spans.push(Span::styled("* ", style));
+        } else {
+            spans.push(Span::raw(" "));
+        }
+        if let Some(state) = self.state {
+            spans.push(window_state(colors, state, self.spinner));
+        }
+        let room = area.width.saturating_sub(if key.is_some() { 3 } else { 0 });
+        let prefix: usize = spans.iter().map(Span::width).sum();
+        spans.push(Span::styled(
+            truncate(self.title, usize::from(room).saturating_sub(prefix)),
+            style,
+        ));
+        text(frame, area.x, area.y, room, Line::from(spans));
+        if let Some(key) = key
+            && area.width >= 4
+        {
+            text(
+                frame,
+                area.right() - 2,
+                area.y,
+                1,
+                Line::styled(
+                    key.to_string(),
+                    color(colors, AMBER).add_modifier(Modifier::BOLD),
+                ),
+            );
+        }
+    }
+
+    pub fn detail(&self, frame: &mut Frame, area: Rect, colors: bool, stamp: &str) {
+        if self.selected && colors {
+            frame
+                .buffer_mut()
+                .set_style(area, Style::default().bg(SELECTED_BG));
+        }
+        let style = color(
+            colors,
+            if self.selected {
+                SELECTED_DETAIL
+            } else {
+                MUTED
+            },
+        );
+        let stamp_width = (stamp.width() as u16).min(area.width);
+        let left = area.width.saturating_sub(stamp_width + 4);
+        if left >= 2 {
+            text(
+                frame,
+                area.x + 3,
+                area.y,
+                left,
+                Line::from(vec![
+                    Span::styled("• ", project_style(colors, self.cwd)),
+                    Span::styled(
+                        truncate(&project_name(self.cwd), usize::from(left - 2)),
+                        style,
+                    ),
+                ]),
+            );
+        }
+        text(
+            frame,
+            area.right() - stamp_width,
+            area.y,
+            stamp_width,
+            Line::styled(stamp.to_owned(), style),
+        );
+    }
+}
+
+fn project_name(cwd: &Path) -> String {
+    if cwd.as_os_str().is_empty() {
+        return "Unknown project".into();
+    }
+    crate::session::single_line(&cwd.file_name().unwrap_or(cwd.as_os_str()).to_string_lossy())
 }
 
 pub fn draw(frame: &mut Frame, app: &mut App, windows: &HashMap<Model, u64>) {
@@ -85,7 +193,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, windows: &HashMap<Model, u64>) {
         text(frame, 0, 0, width, "Terminal too small (minimum 50 × 9).");
         return;
     }
-    let divider = (width * 2 / 5).clamp(22, 52);
+    let divider = sidebar_width(width);
     let right = divider + 3;
     let right_width = width - right - 2;
     let available = usize::from(height - 5);
@@ -111,7 +219,11 @@ pub fn draw(frame: &mut Frame, app: &mut App, windows: &HashMap<Model, u64>) {
         text(frame, divider, y, 1, Line::styled("│", rule));
     }
     if let Some(&position) = app.positions.get(app.selected) {
-        let row_height = if app.current().is_some() { 2 } else { 1 };
+        let row_height = if matches!(app.current_row(), Some(Row::Session(..) | Row::Live(..))) {
+            2
+        } else {
+            1
+        };
         app.top = app
             .top
             .min(position.saturating_sub(1))
@@ -163,95 +275,57 @@ pub fn draw(frame: &mut Frame, app: &mut App, windows: &HashMap<Model, u64>) {
                     ]),
                 );
             }
-            Row::Live(index) => {
-                let selected =
-                    matches!(app.current_row(), Some(Row::Live(current)) if current == index);
-                text(
-                    frame,
-                    1,
-                    y,
-                    divider - 2,
-                    Line::from(vec![
-                        Span::styled(if selected { ">  " } else { "   " }, label),
-                        window_state(app.colors, app.live[index].state, app.spinner),
-                        Span::raw(app.live[index].title.clone()),
-                    ]),
-                );
+            Row::Live(index, detail) => {
+                let live = &app.live[index];
+                let row = SessionRow {
+                    title: &live.title,
+                    cwd: &live.cwd,
+                    selected: matches!(app.current_row(), Some(Row::Live(current, _)) if current == index),
+                    marked: false,
+                    state: Some(live.state),
+                    spinner: app.spinner,
+                };
+                let area = Rect::new(1, y, divider - 2, 1);
+                if detail {
+                    row.detail(frame, area, app.colors, "");
+                } else {
+                    row.title(frame, area, app.colors, None);
+                }
             }
             Row::Session(index, detail) => {
                 let session = &app.sessions[index];
-                let selected =
-                    matches!(app.current_row(), Some(Row::Session(current, _)) if current == index);
-                if selected && app.colors {
-                    frame.buffer_mut().set_style(
-                        Rect::new(1, y, divider - 2, 1),
-                        Style::default().bg(SELECTED_BG),
-                    );
-                }
+                let row = SessionRow {
+                    title: &session.title,
+                    cwd: &session.cwd,
+                    selected: matches!(app.current_row(), Some(Row::Session(current, _)) if current == index),
+                    marked: app.marked.contains(&session.file.path),
+                    state: app
+                        .active_window(&session.file.path)
+                        .map(|window| window.state),
+                    spinner: app.spinner,
+                };
+                let area = Rect::new(1, y, divider - 2, 1);
                 if detail {
-                    let time = DateTime::<Local>::from(session.file.modified);
-                    let time = time
+                    let time = DateTime::<Local>::from(session.file.modified)
                         .format(if session.file.today() {
                             "%H:%M"
                         } else {
                             "%b %d"
                         })
                         .to_string();
-                    let date = time.width() as u16;
-                    let detail_style = if selected {
-                        color(app.colors, SELECTED_DETAIL)
-                    } else {
-                        quiet
-                    };
-                    text(
-                        frame,
-                        4,
-                        y,
-                        divider.saturating_sub(8 + date),
-                        Line::from(vec![
-                            Span::styled("• ", project_style(app.colors, &session.cwd)),
-                            Span::styled(session.project(), detail_style),
-                        ]),
-                    );
-                    text(
-                        frame,
-                        divider - 3 - date,
-                        y,
-                        date,
-                        Line::styled(time, detail_style),
-                    );
+                    row.detail(frame, area, app.colors, &time);
                 } else {
-                    let title_style = if selected {
-                        color(app.colors, SELECTED_TEXT).add_modifier(Modifier::BOLD)
-                    } else {
-                        Style::default()
-                    };
-                    let mark = if app.marked.contains(&session.file.path) {
-                        "* "
-                    } else {
-                        "  "
-                    };
-                    text(
-                        frame,
-                        1,
-                        y,
-                        divider - 2,
-                        Line::from(vec![
-                            Span::styled(if selected { ">" } else { " " }, title_style),
-                            Span::styled(mark, if selected { title_style } else { quiet }),
-                            app.active.get(&session.file.path).map_or_else(
-                                || Span::raw(""),
-                                |window| window_state(app.colors, window.state, app.spinner),
-                            ),
-                            Span::styled(session.title.clone(), title_style),
-                        ]),
-                    );
+                    row.title(frame, area, app.colors, None);
                 }
             }
         }
     }
-    if let Some(session) = app.current() {
-        let accent = project_style(app.colors, &session.cwd);
+    if let Some(cwd) = app
+        .current()
+        .map(|session| &session.cwd)
+        .or_else(|| app.current_live().map(|window| &window.cwd))
+    {
+        let accent = project_style(app.colors, cwd);
         text(
             frame,
             right,
@@ -260,7 +334,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, windows: &HashMap<Model, u64>) {
             Line::from(vec![
                 Span::styled("Preview / ", label),
                 Span::styled("• ", accent),
-                Span::styled(session.project(), quiet),
+                Span::styled(project_name(cwd), quiet),
             ]),
         );
         if let Some(preview) = &app.preview {
@@ -274,25 +348,16 @@ pub fn draw(frame: &mut Frame, app: &mut App, windows: &HashMap<Model, u64>) {
                 app.colors,
             );
         } else {
-            text(
-                frame,
-                right,
-                2,
-                right_width,
-                Line::styled("Loading preview…", quiet),
-            );
+            let message = match app.current_live() {
+                Some(window) if window.path.as_os_str().is_empty() => "No session file yet.",
+                Some(window) if window.file.is_none() => "Session file not found.",
+                _ => "Loading preview…",
+            };
+            text(frame, right, 2, right_width, Line::styled(message, quiet));
         }
     } else {
         text(frame, right, 0, right_width, Line::styled("Preview", label));
-        if app.current_live().is_some() {
-            text(
-                frame,
-                right,
-                2,
-                right_width,
-                Line::styled("Running in Pi. Enter to switch.", quiet),
-            );
-        } else if !app.remaining {
+        if !app.remaining {
             text(
                 frame,
                 2,
@@ -330,7 +395,7 @@ fn count(n: u64) -> String {
     }
 }
 
-fn truncate(value: &str, room: usize) -> String {
+pub(crate) fn truncate(value: &str, room: usize) -> String {
     if value.width() <= room {
         return value.to_owned();
     }
@@ -959,6 +1024,36 @@ fn push_line(out: &mut Vec<Line<'static>>, spans: &mut Vec<Span<'static>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ratatui::{Terminal, backend::TestBackend};
+
+    #[test]
+    fn hop_key_uses_shared_amber_without_reverse_and_survives_truncated_title() {
+        assert_eq!(sidebar_width(120), 30);
+        assert_eq!(sidebar_width(68), 22);
+        let mut terminal = Terminal::new(TestBackend::new(24, 2)).unwrap();
+        terminal
+            .draw(|frame| {
+                let row = SessionRow {
+                    title: "一个很长的会话标题，不 应覆盖快捷键",
+                    cwd: Path::new("/tmp/studio"),
+                    selected: true,
+                    marked: false,
+                    state: Some(WindowState::Complete),
+                    spinner: '◐',
+                };
+                row.title(frame, Rect::new(1, 0, 22, 1), true, Some('a'));
+                row.detail(frame, Rect::new(1, 1, 22, 1), true, "");
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let key = &buffer[(21, 0)];
+        assert_eq!(key.symbol(), "a");
+        assert_eq!(key.fg, AMBER);
+        assert_eq!(key.bg, SELECTED_BG);
+        assert!(!key.modifier.contains(Modifier::REVERSED));
+        assert!((0..21).any(|x| buffer[(x, 0)].symbol() == "…"));
+        assert_eq!(buffer[(4, 1)].symbol(), "•");
+    }
 
     #[test]
     fn wraps_and_aligns_table_cells_or_keeps_the_source() {

@@ -48,7 +48,7 @@ enum Row {
     Heading(&'static str),
     Running(usize),
     Session(usize, bool),
-    Live(usize),
+    Live(usize, bool),
     Blank,
     More,
 }
@@ -73,9 +73,16 @@ enum Dialog {
 
 struct LiveWindow {
     path: PathBuf,
+    file: Option<FileKey>,
+    cwd: PathBuf,
     id: String,
     title: String,
     state: tmux::WindowState,
+}
+
+enum Selection {
+    File(PathBuf),
+    Window(String),
 }
 
 struct App {
@@ -92,14 +99,14 @@ struct App {
     rows: Vec<Row>,
     positions: Vec<usize>,
     pending: Option<Receiver<Mutation>>,
-    restore: Option<PathBuf>,
+    restore: Option<Selection>,
     desired: Option<FileKey>,
     preview: Option<Arc<Preview>>,
     preview_layout: ui::PreviewLayout,
     status: String,
     opening: Option<(&'static str, char)>,
     spinner: char,
-    active: HashMap<PathBuf, tmux::ActiveWindow>,
+    active: Vec<(PathBuf, tmux::ActiveWindow)>,
     live: Vec<LiveWindow>,
     marked: HashSet<PathBuf>,
     dialog: Option<Dialog>,
@@ -121,58 +128,72 @@ impl App {
 
     fn current_live(&self) -> Option<&LiveWindow> {
         match self.current_row()? {
-            Row::Live(index) => self.live.get(index),
+            Row::Live(index, _) => self.live.get(index),
             _ => None,
         }
     }
 
-    fn selected_path(&self) -> Option<PathBuf> {
+    fn selection(&self) -> Option<Selection> {
         self.current()
-            .map(|session| session.file.path.clone())
-            .or_else(|| self.current_live().map(|window| window.path.clone()))
+            .map(|session| Selection::File(session.file.path.clone()))
+            .or_else(|| {
+                self.current_live()
+                    .map(|window| Selection::Window(window.id.clone()))
+            })
+    }
+
+    fn active_window(&self, path: &Path) -> Option<&tmux::ActiveWindow> {
+        self.active
+            .iter()
+            .find(|(file, _)| file == path)
+            .map(|(_, window)| window)
     }
 
     fn new_session_directory(&self, base: &Path) -> PathBuf {
         self.current()
-            .map(|session| session.cwd.clone())
+            .map(|session| &session.cwd)
             .or_else(|| {
-                self.current_live().and_then(|window| {
-                    FileKey::read(window.path.clone())
-                        .ok()
-                        .and_then(session::metadata)
-                        .map(|session| session.cwd)
-                })
+                self.current_live()
+                    .map(|window| &window.cwd)
+                    .filter(|cwd| cwd.is_absolute())
             })
-            .unwrap_or_else(|| base.to_owned())
+            .map_or_else(|| base.to_owned(), |cwd| cwd.clone())
     }
 
     fn rebuild_rows(&mut self) {
         self.rows.clear();
         self.positions.clear();
         self.live.clear();
+        let running_paths: HashSet<&Path> =
+            self.active.iter().map(|(path, _)| path.as_path()).collect();
         if !self.active.is_empty() {
-            let mut running: Vec<_> = self.active.iter().collect();
-            running.sort_unstable_by(|(a_path, a), (b_path, b)| {
-                b.entered.cmp(&a.entered).then_with(|| a_path.cmp(b_path))
-            });
-            self.rows.push(Row::Running(running.len()));
-            for (path, window) in running {
+            let indexed: HashMap<_, _> = self
+                .sessions
+                .iter()
+                .enumerate()
+                .filter(|(_, session)| running_paths.contains(session.file.path.as_path()))
+                .map(|(index, session)| (session.file.path.as_path(), index))
+                .collect();
+            self.rows.push(Row::Running(self.active.len()));
+            for (path, window) in &self.active {
                 self.positions.push(self.rows.len());
-                if let Some(index) = self
-                    .sessions
-                    .iter()
-                    .position(|session| session.file.path == *path)
-                {
+                if let Some(&index) = indexed.get(path.as_path()) {
                     self.rows
                         .extend([Row::Session(index, false), Row::Session(index, true)]);
                 } else {
-                    let title = FileKey::read(path.clone())
-                        .ok()
-                        .and_then(session::metadata)
-                        .map_or_else(|| "New session".into(), |session| session.title);
-                    self.rows.push(Row::Live(self.live.len()));
+                    let file = FileKey::read(path.clone()).ok();
+                    let metadata = file.clone().and_then(session::metadata_prefix);
+                    let index = self.live.len();
+                    self.rows
+                        .extend([Row::Live(index, false), Row::Live(index, true)]);
+                    let (title, cwd) = metadata.map_or_else(
+                        || ("New session".into(), window.cwd.clone()),
+                        |s| (s.title, s.cwd),
+                    );
                     self.live.push(LiveWindow {
                         path: path.clone(),
+                        file,
+                        cwd,
                         id: window.id.clone(),
                         title,
                         state: window.state,
@@ -182,7 +203,7 @@ impl App {
         }
         let mut group = "";
         for (i, session) in self.sessions.iter().enumerate() {
-            if self.active.contains_key(&session.file.path) {
+            if running_paths.contains(session.file.path.as_path()) {
                 continue;
             }
             let heading = session::age_heading(session.file.modified);
@@ -204,12 +225,23 @@ impl App {
             self.positions.push(self.rows.len());
             self.rows.push(Row::More);
         }
-        if let Some(path) = &self.restore
-            && let Some(index) = self.positions.iter().position(|&row| match self.rows[row] {
-                Row::Session(index, _) => &self.sessions[index].file.path == path,
-                Row::Live(index) => &self.live[index].path == path,
-                _ => false,
-            })
+        if let Some(selection) = &self.restore
+            && let Some(index) =
+                self.positions
+                    .iter()
+                    .position(|&row| match (self.rows[row], selection) {
+                        (Row::Session(index, _), Selection::File(path)) => {
+                            &self.sessions[index].file.path == path
+                        }
+                        (Row::Live(index, _), Selection::File(path)) => {
+                            &self.live[index].path == path
+                        }
+                        (Row::Live(index, _), Selection::Window(id)) => &self.live[index].id == id,
+                        (Row::Session(index, _), Selection::Window(id)) => self
+                            .active_window(&self.sessions[index].file.path)
+                            .is_some_and(|window| &window.id == id),
+                        _ => false,
+                    })
         {
             self.selected = index;
             self.restore = None;
@@ -225,9 +257,9 @@ impl App {
                 batch
                     .sessions
                     .first()
-                    .map(|session| session.file.path.clone())
+                    .map(|session| Selection::File(session.file.path.clone()))
             } else {
-                self.restore.take().or_else(|| self.selected_path())
+                self.restore.take().or_else(|| self.selection())
             };
             self.loading = batch.waiting;
             self.revealing = false;
@@ -249,9 +281,9 @@ impl App {
             };
             if let Some(result) = result {
                 self.pending = None;
-                self.restore = self
-                    .selected_path()
-                    .filter(|path| !result.removed.contains(path));
+                self.restore = self.selection().filter(|selection| {
+                    !matches!(selection, Selection::File(path) if result.removed.contains(path))
+                });
                 for path in &result.removed {
                     self.marked.remove(path);
                     self.revealed.remove(path);
@@ -278,16 +310,29 @@ impl App {
                 dirty = true;
             }
         }
-        let desired = self.current().map(|session| {
-            if !refresh_preview
-                && let Some(file) = &self.desired
-                && file.path == session.file.path
-            {
-                file.clone()
-            } else {
-                FileKey::read(session.file.path.clone()).unwrap_or_else(|_| session.file.clone())
-            }
-        });
+        if refresh_preview
+            && let Some(window) = self.current_live()
+            && !window.path.as_os_str().is_empty()
+            && window.file.is_some() != window.path.is_file()
+        {
+            self.restore = self.selection();
+            self.rebuild_rows();
+            dirty = true;
+        }
+        let desired = self
+            .current()
+            .map(|session| &session.file)
+            .or_else(|| self.current_live().and_then(|window| window.file.as_ref()))
+            .map(|initial| {
+                if !refresh_preview
+                    && let Some(file) = &self.desired
+                    && file.path == initial.path
+                {
+                    file.clone()
+                } else {
+                    FileKey::read(initial.path.clone()).unwrap_or_else(|_| initial.clone())
+                }
+            });
         if self.desired != desired {
             if self.desired.as_ref().map(|file| &file.path)
                 != desired.as_ref().map(|file| &file.path)
@@ -328,15 +373,14 @@ impl App {
     }
 
     fn close_running(&mut self, manager: &tmux::Manager, targets: Vec<(PathBuf, String)>) {
-        let previous = self.selected_path();
-        self.restore = previous;
+        self.restore = self.selection();
         let mut closed = 0;
         let mut error = None;
         for (path, id) in &targets {
             match manager.close(id) {
                 Ok(()) => {
                     closed += 1;
-                    self.active.remove(path);
+                    self.active.retain(|(_, window)| &window.id != id);
                     self.marked.remove(path);
                 }
                 Err(err) => {
@@ -344,19 +388,11 @@ impl App {
                 }
             }
         }
-        if let Ok(active) = manager.active() {
+        if let Ok(active) = manager.running() {
             self.active = active;
         }
         self.rebuild_rows();
-        if self.restore.as_ref().is_some_and(|path| {
-            !self.active.contains_key(path)
-                && !self
-                    .sessions
-                    .iter()
-                    .any(|session| session.file.path == *path)
-        }) {
-            self.restore = None;
-        }
+        self.restore = None;
         self.status = match (closed, error) {
             (0, Some(err)) => err.to_string(),
             (count, Some(err)) => format!("Closed {count} Pi window(s), but {err}"),
@@ -395,10 +431,10 @@ impl App {
             }
             if refresh {
                 last_checked = Instant::now();
-                if let Ok(active) = manager.active()
+                if let Ok(active) = manager.running()
                     && self.active != active
                 {
-                    self.restore = self.restore.take().or_else(|| self.selected_path());
+                    self.restore = self.restore.take().or_else(|| self.selection());
                     self.active = active;
                     self.rebuild_rows();
                     dirty = true;
@@ -409,8 +445,8 @@ impl App {
                 self.spinner = spinner;
                 dirty |= self
                     .active
-                    .values()
-                    .any(|window| window.state == tmux::WindowState::Working);
+                    .iter()
+                    .any(|(_, window)| window.state == tmux::WindowState::Working);
             }
             if dirty {
                 terminal.draw(|frame| ui::draw(frame, self, windows))?;
@@ -635,10 +671,10 @@ impl App {
                 continue;
             }
             let running = match self.current_row() {
-                Some(Row::Live(_)) => true,
-                Some(Row::Session(index, _)) => {
-                    self.active.contains_key(&self.sessions[index].file.path)
-                }
+                Some(Row::Live(..)) => true,
+                Some(Row::Session(index, _)) => self
+                    .active_window(&self.sessions[index].file.path)
+                    .is_some(),
                 _ => false,
             };
             if key.code == KeyCode::Char('d') && running {
@@ -660,8 +696,7 @@ impl App {
                     let targets: Vec<_> = paths
                         .iter()
                         .filter_map(|path| {
-                            self.active
-                                .get(path)
+                            self.active_window(path)
                                 .map(|window| (path.clone(), window.id.clone()))
                         })
                         .collect();
@@ -890,7 +925,7 @@ fn browse(terminal: &mut DefaultTerminal, root: PathBuf, manager: tmux::Manager)
             status,
             opening: None,
             spinner: spinner_frame(0),
-            active: manager.active()?,
+            active: manager.running()?,
             live: Vec::new(),
             marked,
             dialog: None,
@@ -899,7 +934,7 @@ fn browse(terminal: &mut DefaultTerminal, root: PathBuf, manager: tmux::Manager)
         };
         app.rebuild_rows();
         let action = app.run(terminal, &catalogue, &mut windows, &pi, &manager)?;
-        restore = app.selected_path();
+        restore = app.selection();
         if let Some(path) = &snapshot {
             let _ = popup::save_snapshot(path, &app.sessions, app.remaining);
         }

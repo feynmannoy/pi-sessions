@@ -32,7 +32,7 @@ def measure():
             rig.append(session, str(i), parent, message)
             parent = str(i)
             start = time.monotonic()
-            os.write(fd, b'\x11')
+            os.write(fd, b'\x0c')
             rig.see(message, 15)
             timings.append(round((time.monotonic() - start) * 1000))
         print(f'archive: 30,000 files, return ms={timings}, median={statistics.median(timings)}', flush=True)

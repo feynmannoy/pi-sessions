@@ -156,18 +156,6 @@ pub struct Session {
     pub title: String,
 }
 
-impl Session {
-    pub fn project(&self) -> String {
-        single_line(
-            &self
-                .cwd
-                .file_name()
-                .unwrap_or(self.cwd.as_os_str())
-                .to_string_lossy(),
-        )
-    }
-}
-
 fn json(line: &[u8]) -> Value {
     serde_json::from_slice(line).unwrap_or(Value::Null)
 }

@@ -70,6 +70,7 @@ const FORMAT: &str = "#{session_id}\t#{window_id}";
 const ROOT_OPTION: &str = "@pis-root";
 const PICKER_ROOT_OPTION: &str = "@pis-picker-root";
 const PICKER_OPTION: &str = "@pis-picker";
+const PICKER_UI: &str = "2";
 const START_TIMEOUT: Duration = Duration::from_secs(12);
 
 fn without_newline(bytes: &[u8]) -> &[u8] {
@@ -182,6 +183,7 @@ fn outer_tmux_supports_sync() -> bool {
 pub fn enter(root: &Path, explicit_root: bool) -> io::Result<()> {
     let cwd = env::current_dir()?;
     let existing = output(command().args(["has-session", "-t", TARGET]))?;
+    let mut obsolete_picker = None;
     let (ids, effective_root) = if existing.status.success() {
         let session_marker = session_root_marker()?;
         let window_marker = window_root_marker()?;
@@ -200,9 +202,16 @@ pub fn enter(root: &Path, explicit_root: bool) -> io::Result<()> {
             )));
         }
         let effective_root = path_from_bytes(&stored);
-        let ids = if let Some(picker) = window_marker.or(command_marker).map(|(id, _)| id) {
-            run(&["display-message", "-p", "-t", &picker, FORMAT])?
+        let previous = window_marker.or(command_marker).map(|(id, _)| id);
+        let ids = if let Some(picker) = previous.as_ref().filter(|picker| {
+            run(&["display-message", "-p", "-t", picker, "#{@pis-picker-ui}"])
+                .is_ok_and(|revision| revision.trim_end() == PICKER_UI)
+        }) {
+            run(&["display-message", "-p", "-t", picker, FORMAT])?
         } else {
+            // A reattach may follow an upgrade. Replace only the persisted UI process,
+            // never any of the Pi windows running in the session.
+            obsolete_picker = previous;
             let mut new = command();
             new.args([
                 "new-window",
@@ -249,18 +258,36 @@ pub fn enter(root: &Path, explicit_root: bool) -> io::Result<()> {
     // Heal missing markers on every entry so a managed picker never becomes unusable.
     set_root_markers(session, picker, &effective_root)?;
     run(&["set-option", "-t", session, PICKER_OPTION, picker])?;
-    run(&["set-option", "-w", "-t", picker, "automatic-rename", "off"])?;
+    run(&[
+        "set-option",
+        "-w",
+        "-t",
+        picker,
+        "automatic-rename",
+        "off",
+        ";",
+        "set-option",
+        "-w",
+        "-t",
+        picker,
+        "@pis-picker-ui",
+        PICKER_UI,
+    ])?;
     run(&["set-option", "-t", session, "destroy-unattached", "off"])?;
     // Match Pi's keyboard protocol; older tmux versions ignore unsupported options.
     run(&["set-option", "-gq", "extended-keys", "on"])?;
     run(&["set-option", "-gq", "extended-keys-format", "csi-u"])?;
     run(&["set-option", "-t", session, "status", "off"])?;
     run(&["set-option", "-t", session, "prefix", "None"])?;
-    for key in ["C-q", "C-l"] {
-        run(&["bind-key", "-n", key, "select-window", "-t", picker])?;
-    }
+    run(&["unbind-key", "-q", "-n", "C-q"])?;
+    run(&["unbind-key", "-q", "-n", "M-r"])?;
+    run(&["bind-key", "-n", "C-l", "select-window", "-t", picker])?;
+    run(&["bind-key", "-n", "M-q", "detach-client"])?;
     bind_popups()?;
     run(&["select-window", "-t", picker])?;
+    if let Some(old) = obsolete_picker {
+        let _ = run(&["kill-window", "-t", &old]);
+    }
     let mut attach = command();
     // Preserve Pi's frame boundaries when the client is itself a tmux pane.
     if outer_tmux_supports_sync() {
@@ -282,15 +309,34 @@ fn bind_popups() -> io::Result<()> {
         .to_str()
         .ok_or_else(|| io::Error::other("pis executable path is not UTF-8"))?;
     let exe = format!("'{}'", exe.replace('\'', "'\\''").replace('#', "##"));
-    for (key, mode, title, width, height, x) in [
-        ("M-s", "hop", " Hop ", "45%", "90%", "0"),
-        ("M-o", "artifacts", " Artifacts ", "48%", "85%", "R"),
-        ("M-r", "yazi", " Yazi ", "90%", "90%", "C"),
+    let min = crate::ui::MIN_LIST_WIDTH;
+    let fraction = crate::ui::LIST_WIDTH_DIVISOR;
+    let hop_width = format!(
+        "w=#{{client_width}}; n=$((w / {fraction})); [ \"$n\" -ge {min} ] || n={min}; [ \"$n\" -le \"$w\" ] || n=$w; "
+    );
+    for (key, mode, title, width, height, x, border) in [
+        ("M-s", "hop", " Hop ", "\"$n\"", "90%", "0", "5c6773"),
+        (
+            "M-o",
+            "artifacts",
+            " Artifacts ",
+            "'48%'",
+            "85%",
+            "R",
+            "ecc783",
+        ),
+        ("M-e", "yazi", " Yazi ", "'90%'", "90%", "C", "d8a657"),
     ] {
         // display-popup does not expand formats in its argv. run-shell does, with the
         // keypress's pane and client as context; quote those before invoking tmux.
+        let setup = if mode == "hop" { &hop_width } else { "" };
+        let style = if env::var_os("NO_COLOR").is_none() {
+            format!("-S 'fg=##{border}' ")
+        } else {
+            String::new()
+        };
         let job = format!(
-            "exec tmux -L pis display-popup -E -c #{{q:client_name}} -t #{{q:pane_id}} -d #{{q:pane_current_path}} -w '{width}' -h '{height}' -x {x} -y C -T '{title}' {exe} --pis-popup {mode} #{{q:pane_id}} #{{q:client_name}}"
+            "{setup}exec tmux -L pis display-popup -E -c #{{q:client_name}} -t #{{q:pane_id}} -d #{{q:pane_current_path}} -w {width} -h '{height}' -x {x} -y C {style}-T '{title}' {exe} --pis-popup {mode} #{{q:pane_id}} #{{q:client_name}}"
         );
         run(&["bind-key", "-n", key, "run-shell", "-b", &job])?;
     }
@@ -338,6 +384,7 @@ pub struct ActiveWindow {
     pub id: String,
     pub entered: u128,
     pub state: WindowState,
+    pub cwd: PathBuf,
 }
 
 pub struct Manager {
@@ -381,12 +428,12 @@ impl Manager {
             "-t",
             &self.session,
             "-F",
-            "#{window_id}\t#{@pis-entered}\t#{@pis-state}\t#{@pis-managed}\t#{@pis-file}",
+            "#{window_id}\t#{@pis-entered}\t#{@pis-state}\t#{@pis-managed}\t#{pane_current_path}\t#{@pis-file}",
         ])?;
         Ok(list
             .lines()
             .filter_map(|line| {
-                let mut fields = line.splitn(5, '\t');
+                let mut fields = line.splitn(6, '\t');
                 let id = fields.next()?;
                 let entered = fields.next()?.parse().unwrap_or_default();
                 let state = match fields.next()? {
@@ -395,6 +442,7 @@ impl Manager {
                     _ => WindowState::Idle,
                 };
                 let managed = fields.next()?;
+                let cwd = PathBuf::from(fields.next()?);
                 let path = fields.next()?;
                 (managed == "1" || !path.is_empty()).then(|| {
                     (
@@ -403,6 +451,7 @@ impl Manager {
                             id: id.into(),
                             entered,
                             state,
+                            cwd,
                         },
                     )
                 })
