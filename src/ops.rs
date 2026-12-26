@@ -58,6 +58,10 @@ impl Pi {
         let extension = tempfile::Builder::new().prefix("pi-sessions-").tempdir()?;
         let script = extension.path().join("back.ts");
         fs::write(&script, include_bytes!("../extensions/back.ts"))?;
+        fs::write(
+            extension.path().join("auto-name.ts"),
+            include_bytes!("../extensions/auto-name.ts"),
+        )?;
         let mut command = self.command();
         command.arg("-e").arg(script);
         if let Some(session) = session {

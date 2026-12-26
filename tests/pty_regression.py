@@ -6,6 +6,7 @@ import json
 import os
 import pathlib
 import pty
+import re
 import select
 import struct
 import subprocess
@@ -16,6 +17,7 @@ import time
 import unittest
 
 BINARY = os.path.abspath(sys.argv.pop(1))
+SIDEBAR_READY = re.compile(rb'j/k gg (?:\x1b\[[0-9;]*m|\x1b\(B)*\^U/D Enter')
 
 
 class Rig:
@@ -25,12 +27,29 @@ class Rig:
             (self.root / name).mkdir()
         stub = self.root / 'bin/pi'
         stub.write_text('''#!/bin/sh
-case " $* " in *' --list-models '*) exit 0;; esac
+case " $* " in
+  *' --list-models '*) exit 0;;
+  *' --mode rpc '*) exec "$PIS_TEST_ROOT/bin/rename-fixture" "$@";;
+esac
 printf '%s\\n' "$@" > "$PIS_TEST_ROOT/pi-args"
 if [ -f "$PIS_TEST_ROOT/ready" ]; then printf 'PI fixture ready\\n'; fi
 exec sleep 60
 ''')
         stub.chmod(0o755)
+        rename = self.root / 'bin/rename-fixture'
+        rename.write_text(f'#!{sys.executable}\n' + '''import json, sys
+request = json.loads(sys.stdin.readline())
+name = request['name']
+with open(sys.argv[-1], 'a') as file:
+    file.write(json.dumps(dict(type='session_info', id='name', parentId='a', name=name)) + '\\n')
+print(json.dumps(dict(id=request['id'], type='response', success=True)), flush=True)
+''')
+        rename.chmod(0o755)
+        trash = self.root / 'bin/trash'
+        trash.write_text('''#!/bin/sh
+for path do mv "$path" "$PIS_TEST_ROOT/trashed.jsonl" || exit 1; done
+''')
+        trash.chmod(0o755)
         self.env = {k: v for k, v in os.environ.items() if k not in ('TMUX', 'TMUX_PANE')}
         self.env.update(TERM='xterm-256color', TMUX_TMPDIR=directory, PIS_TEST_ROOT=directory,
                         PATH=f'{self.root}/bin:{os.environ["PATH"]}')
@@ -211,7 +230,7 @@ class Regression(unittest.TestCase):
             os.write(fd, b'\x0f')
             rig.wait(lambda: b'http://localhost:5173' in rig.output[fd] and b'missing.md' in rig.output[fd])
             sidebar_border = ('└' + '─' * 33 + '┘').encode()
-            rig.wait(lambda: b'\x1b[32;106H' + sidebar_border in rig.output[fd][popup_start:])
+            rig.wait(lambda: b'\x1b[35;106H' + sidebar_border in rig.output[fd][popup_start:])
             self.assertNotIn(b'File  /', rig.output[fd])
             self.assertFalse((rig.root / 'opened').exists())
             os.write(fd, b'j\r')
@@ -230,7 +249,7 @@ class Regression(unittest.TestCase):
             rig.wait(lambda: rig.output[fd].count(b'http://localhost:5173') > shown)
             redraws = rig.output[fd].count(b'PI fixture ready')
             # SGR mouse click at the first item in the right popup.
-            os.write(fd, b'\x1b[<0;110;6M\x1b[<0;110;6m' * 2)
+            os.write(fd, b'\x1b[<0;110;5M\x1b[<0;110;5m' * 2)
             rig.wait(lambda: (rig.root / 'opened').exists())
             self.assertEqual((rig.root / 'opened').read_text().strip(), 'http://localhost:5173')
             rig.wait(lambda: rig.output[fd].count(b'PI fixture ready') > redraws)
@@ -243,7 +262,89 @@ class Regression(unittest.TestCase):
             os.write(fd, b'\x11')
             rig.see('homepage work')
             self.assertIsNone(client.poll())
-            self.assertEqual(rig.tmux('display-message', '-p', '-t', pane, '#{pane_id}', check=False).strip(), '')
+            self.assertEqual(rig.tmux('display-message', '-p', '-t', pane, '#{pane_id}').strip(), pane)
+
+    def test_artifacts_empty_has_no_open_action(self):
+        with Rig(self.directory.name) as rig:
+            (rig.root / 'ready').touch()
+            rig.session('no artifacts fixture')
+            _, fd = rig.start()
+            rig.see('no artifacts fixture')
+            rig.send('Enter')
+            rig.see('PI fixture ready')
+            start = len(rig.output[fd])
+            os.write(fd, b'\x0f')
+            rig.wait(lambda: b'No artifacts yet' in rig.output[fd][start:])
+            self.assertNotIn(b'Enter Open', rig.output[fd][start:])
+            os.write(fd, b'\x11')
+            rig.see('no artifacts fixture')
+            self.assertEqual(len(rig.tmux('list-windows', '-t', 'pis').splitlines()), 2)
+
+    def test_sidebar_open_cancel_keeps_origin_and_list(self):
+        directory = pathlib.Path(self.directory.name) / 'folder with spaces'
+        directory.mkdir()
+        with Rig(str(directory)) as rig:
+            (rig.root / 'ready').touch()
+            rig.session('silent history')
+            _, fd = rig.start()
+            rig.see('silent history')
+            rig.send('a', 'Enter')
+            rig.see('PI fixture ready')
+            origin = rig.tmux('display-message', '-p', '-t', 'pis:', '#{window_id}').strip()
+            (rig.root / 'ready').unlink()
+            start = len(rig.output[fd])
+            os.write(fd, b'\x13')
+            rig.wait(lambda: SIDEBAR_READY.search(rig.output[fd], start))
+            os.write(fd, b'j\r')
+            rig.wait(lambda: b'Opening session' in rig.output[fd][start:])
+            os.write(fd, b'\x1b')
+            rig.wait(lambda: b'Cancelled Pi startup' in rig.output[fd][start:])
+            self.assertEqual(rig.tmux('display-message', '-p', '-t', 'pis:', '#{window_id}').strip(), origin)
+            self.assertEqual(len(rig.tmux('list-windows', '-t', 'pis').splitlines()), 2)
+
+    def test_sidebar_renames_and_trashes_history_with_confirmation(self):
+        with Rig(self.directory.name) as rig:
+            (rig.root / 'ready').touch()
+            history = rig.session('History')
+            _, fd = rig.start()
+            rig.see('History')
+            rig.send('a', 'Enter')
+            rig.see('PI fixture ready')
+            start = len(rig.output[fd])
+            os.write(fd, b'\x13')
+            rig.wait(lambda: SIDEBAR_READY.search(rig.output[fd], start))
+            os.write(fd, b'jrRenamed\r')
+            rig.wait(lambda: '"name": "Renamed"' in history.read_text())
+
+            def confirmation_shown():
+                if re.search(rb'Move(?: |\x1b\[C)to(?: |\x1b\[C)Trash\?', rig.output[fd][start:]):
+                    return True
+                # Ignored while rename is pending or the trash dialog is open.
+                os.write(fd, b'd')
+                return False
+
+            rig.wait(confirmation_shown)
+            self.assertTrue(history.exists())
+            os.write(fd, b'\r')
+            rig.wait(lambda: not history.exists())
+            self.assertTrue((rig.root / 'trashed.jsonl').exists())
+
+    def test_sidebar_refreshes_running_name_and_completion_state(self):
+        with Rig(self.directory.name) as rig:
+            (rig.root / 'ready').touch()
+            rig.session('Initial')
+            _, fd = rig.start()
+            rig.see('Initial')
+            rig.send('Enter')
+            rig.see('PI fixture ready')
+            pane = rig.tmux('display-message', '-p', '-t', 'pis:', '#{pane_id}').strip()
+            rig.tmux('set-option', '-w', '-t', pane, '@pis-state', 'working')
+            start = len(rig.output[fd])
+            os.write(fd, b'\x13')
+            rig.wait(lambda: SIDEBAR_READY.search(rig.output[fd], start))
+            rig.tmux('set-option', '-w', '-t', pane, '@pis-title', 'Quartz')
+            rig.tmux('set-option', '-w', '-t', pane, '@pis-state', 'complete')
+            rig.wait(lambda: b'Quartz' in rig.output[fd][start:] and '✓'.encode() in rig.output[fd][start:])
 
     def test_reattach_clears_the_disabled_yazi_shortcut(self):
         with Rig(self.directory.name) as rig:
@@ -274,18 +375,18 @@ class Regression(unittest.TestCase):
             rig.see('Session row 00')
             start = len(rig.output[fd])
             os.write(fd, b'\x13')
-            rig.wait(lambda: b'j/k gg ^U/D Enter' in rig.output[fd][start:])
+            rig.wait(lambda: SIDEBAR_READY.search(rig.output[fd], start))
             self.assertNotIn(b'Session row 15', rig.output[fd][start:])
             os.write(fd, b'\x04\x04\x04\r')
             rig.see('PI fixture ready')
-            self.assertIn(str(first.with_name('15.jsonl')),
+            self.assertIn(str(first.with_name('21.jsonl')),
                           (rig.root / 'pi-args').read_text().splitlines())
             os.write(fd, b'\x11')
             rig.see('Session row 00')
             start = len(rig.output[fd])
             os.write(fd, b'\x13')
-            rig.wait(lambda: b'j/k gg ^U/D Enter' in rig.output[fd][start:])
-            os.write(fd, b'\x04\x04\x04gg\x04\x15jjk\r')
+            rig.wait(lambda: SIDEBAR_READY.search(rig.output[fd], start))
+            os.write(fd, b'\x04\x04\x04gg\x04\x15jj\r')
             rig.see('PI fixture ready')
             self.assertIn(str(first.with_name('01.jsonl')),
                           (rig.root / 'pi-args').read_text().splitlines())
@@ -312,30 +413,33 @@ class Regression(unittest.TestCase):
             self.assertNotIn(b'archived documentation', rig.output[fd])
             os.write(fd, b'j\r')
             rig.wait(lambda: b'Older than 72h' in rig.output[fd])
+            ready_seen = rig.output[fd].count(b'PI fixture ready')
             os.write(fd, b'\r')
             second = rig.wait(lambda: (found := rig.tmux('display-message', '-p', '-t', 'pis:', '#{window_id}').strip()) != first and found)
+            rig.wait(lambda: rig.output[fd].count(b'PI fixture ready') > ready_seen)
             rig.tmux('set-option', '-w', '-t', second, '@pis-file', str(old))
 
             start = len(rig.output[fd])
             os.write(fd, b'\x13')
-            rig.wait(lambda: b'j/k gg ^U/D Enter' in rig.output[fd][start:])
+            rig.wait(lambda: SIDEBAR_READY.search(rig.output[fd], start))
             os.write(fd, b'j\r')
             rig.wait(lambda: rig.tmux('display-message', '-p', '-t', 'pis:', '#{window_id}').strip() == first)
             self.assertEqual(len(rig.tmux('list-windows', '-t', 'pis').splitlines()), 3)
             os.write(fd, b'\x11')
             rig.see('recent homepage')
-            self.assertEqual(rig.tmux('list-windows', '-t', 'pis', '-F', '#{window_id}').splitlines()[1:], [second])
+            self.assertEqual(rig.tmux('list-windows', '-t', 'pis', '-F', '#{window_id}').splitlines()[1:], [first, second])
 
-    def test_empty_running_session_is_a_two_line_row_and_ctrl_q_closes_only_pi(self):
+    def test_empty_running_session_is_a_two_line_row_and_ctrl_q_keeps_pi(self):
         with Rig(self.directory.name) as rig:
             (rig.root / 'ready').touch()
             client, fd = rig.start('b')
             rig.see('No saved sessions.')
-            rig.send('a', 'Enter', 'Enter')
+            rig.send('a', 'Enter')
             rig.see('PI fixture ready')
             pane = rig.tmux('display-message', '-p', '-t', 'pis:', '#{pane_id}').strip()
             keys = {line.split(None, 4)[3]: line for line in rig.tmux('list-keys', '-T', 'root').splitlines()}
-            self.assertIn('kill-window', keys['C-q'])
+            self.assertIn('select-window', keys['C-q'])
+            self.assertNotIn('kill-window', keys['C-q'])
             for key in ('M-q', 'M-r', 'M-s', 'M-o', 'M-e'):
                 self.assertNotIn(key, keys)
             os.write(fd, b'\x0c')
@@ -353,7 +457,10 @@ class Regression(unittest.TestCase):
             os.write(fd, b'\x11')
             rig.see('Session file arrived')
             self.assertIsNone(client.poll())
-            self.assertEqual(rig.tmux('list-windows', '-t', 'pis', '-F', '#{window_name}').splitlines(), ['sessions'])
+            self.assertEqual(rig.tmux('display-message', '-p', '-t', pane, '#{pane_id}').strip(), pane)
+            rig.send('d')
+            rig.wait(lambda: rig.tmux('list-windows', '-t', 'pis', '-F', '#{window_name}').splitlines() == ['sessions'])
+            self.assertTrue(missing.exists())
 
     def test_new_dialog_uses_reattach_directory(self):
         with Rig(self.directory.name) as rig:
@@ -366,9 +473,9 @@ class Regression(unittest.TestCase):
             rig.see('No saved sessions.')
             rig.send('a')
             rig.see(f'{rig.root}/b')
+            rig.send('C-u', 'b', 'a', 'd', 'Enter')
+            rig.see('does not exist')
             rig.send('C-u', 's', 'u', 'b', 'Enter')
-            rig.see(f'{rig.root}/b/sub')
-            rig.send('Enter')
             rig.see('PI fixture ready')
             cwd = rig.tmux('display-message', '-p', '-t', 'pis:', '#{pane_current_path}').strip()
             self.assertEqual(pathlib.Path(cwd).resolve(), rig.root.resolve() / 'b/sub')

@@ -1,5 +1,5 @@
 use crate::{
-    App, Dialog, NewDialog, Row,
+    App, Dialog, Row,
     session::{Kind, Model, Preview},
     tmux::WindowState,
 };
@@ -45,8 +45,8 @@ const PROJECTS: [Color; 4] = [
     Color::Rgb(191, 159, 126),
 ];
 
-pub fn fits(width: u16, height: u16) -> bool {
-    width >= 50 && height >= 9
+pub fn fits(width: u16, height: u16, sidebar: bool) -> bool {
+    width >= if sidebar { 16 } else { 50 } && height >= 9
 }
 
 pub(crate) fn color(enabled: bool, color: Color) -> Style {
@@ -174,14 +174,21 @@ fn project_name(cwd: &Path) -> String {
 
 pub fn draw(frame: &mut Frame, app: &mut App, windows: &HashMap<Model, u64>) {
     let Rect { width, height, .. } = frame.area();
-    if !fits(width, height) {
-        text(frame, 0, 0, width, "Terminal too small (minimum 50 × 9).");
+    let sidebar = app.sidebar.is_some();
+    if !fits(width, height, sidebar) {
+        text(frame, 0, 0, width, "Terminal too small.");
         return;
     }
-    let divider = sidebar_width(width);
+    let divider = if sidebar { width } else { sidebar_width(width) };
     let right = divider + 3;
-    let right_width = width - right - 2;
-    let available = usize::from(height - 5);
+    let right_width = width.saturating_sub(right + 2);
+    let footer_top = height
+        - if sidebar && app.dialog.is_some() {
+            6
+        } else {
+            3
+        };
+    let available = usize::from(footer_top - 2);
     let rule = color(app.colors, RULE);
     let quiet = color(app.colors, MUTED);
     let label = Style::default().add_modifier(Modifier::BOLD);
@@ -191,7 +198,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, windows: &HashMap<Model, u64>) {
         format!("Pi sessions [{}]", app.marked.len())
     };
     text(frame, 2, 0, divider - 3, Line::styled(title, label));
-    for y in [1, height - 2] {
+    for y in [1, if sidebar { footer_top } else { height - 2 }] {
         text(
             frame,
             0,
@@ -200,8 +207,10 @@ pub fn draw(frame: &mut Frame, app: &mut App, windows: &HashMap<Model, u64>) {
             Line::styled("─".repeat(usize::from(width)), rule),
         );
     }
-    for y in 2..height - 2 {
-        text(frame, divider, y, 1, Line::styled("│", rule));
+    if !sidebar {
+        for y in 2..height - 2 {
+            text(frame, divider, y, 1, Line::styled("│", rule));
+        }
     }
     if let Some(&position) = app.positions.get(app.selected) {
         let row_height = if matches!(app.current_row(), Some(Row::Session(..) | Row::Live(..))) {
@@ -279,14 +288,15 @@ pub fn draw(frame: &mut Frame, app: &mut App, windows: &HashMap<Model, u64>) {
             }
             Row::Session(index, detail) => {
                 let session = &app.sessions[index];
+                let active = app.active_window(&session.file.path);
                 let row = SessionRow {
-                    title: &session.title,
+                    title: active
+                        .filter(|window| !window.title.is_empty())
+                        .map_or(&session.title, |window| &window.title),
                     cwd: &session.cwd,
                     selected: matches!(app.current_row(), Some(Row::Session(current, _)) if current == index),
                     marked: app.marked.contains(&session.file.path),
-                    state: app
-                        .active_window(&session.file.path)
-                        .map(|window| window.state),
+                    state: active.map(|window| window.state),
                     spinner: app.spinner,
                 };
                 let area = Rect::new(1, y, divider - 2, 1);
@@ -304,6 +314,26 @@ pub fn draw(frame: &mut Frame, app: &mut App, windows: &HashMap<Model, u64>) {
                 }
             }
         }
+    }
+    if sidebar {
+        if app.rows.is_empty() {
+            text(
+                frame,
+                2,
+                2,
+                width - 4,
+                Line::styled(
+                    if app.loading {
+                        "Loading sessions…"
+                    } else {
+                        "No saved sessions."
+                    },
+                    quiet,
+                ),
+            );
+        }
+        draw_sidebar_footer(frame, app, width, footer_top);
+        return;
     }
     if let Some(cwd) = app
         .current()
@@ -362,6 +392,91 @@ pub fn draw(frame: &mut Frame, app: &mut App, windows: &HashMap<Model, u64>) {
     footer(frame, app, windows, width, height - 1);
     if let Some(dialog) = &app.dialog {
         draw_dialog(frame, app, dialog, width, height, quiet);
+    }
+}
+
+fn draw_sidebar_footer(frame: &mut Frame, app: &App, width: u16, top: u16) {
+    let quiet = color(app.colors, MUTED);
+    let accent = color(app.colors, SELECTED_TEXT);
+    let room = width - 4;
+    let mut row = |offset, value: &str, style| {
+        text(
+            frame,
+            2,
+            top + offset,
+            room,
+            Line::styled(truncate(value, room as usize), style),
+        );
+    };
+    match (&app.dialog, app.opening) {
+        (_, Some((label, spinner))) => {
+            let label = if label.width() + 2 > usize::from(room) {
+                if label.starts_with("Opening") {
+                    "Opening…"
+                } else {
+                    "Starting…"
+                }
+            } else {
+                label
+            };
+            row(1, &format!("{spinner} {label}"), accent);
+            row(2, "Esc Cancel", quiet);
+        }
+        (Some(Dialog::Rename(name)), _) => {
+            row(1, "Rename session", accent);
+            row(5, "Enter Save · Esc", quiet);
+            draw_field(frame, 2, top + 3, room, "Name: ", name);
+        }
+        (Some(Dialog::Trash(targets)), _) => {
+            row(1, "Move to Trash?", accent);
+            if let Some(first) = targets.first() {
+                row(2, &first.title, Style::default());
+            }
+            if targets.len() > 1 {
+                row(3, &format!("+ {} more", targets.len() - 1), quiet);
+            }
+            row(5, "Enter Trash · Esc", quiet);
+        }
+        (
+            Some(Dialog::New {
+                directory, error, ..
+            }),
+            _,
+        ) => {
+            row(1, "New session", accent);
+            row(2, "Directory:", quiet);
+            if error.is_some() {
+                let message = if directory.trim().is_empty() {
+                    "Enter a path"
+                } else {
+                    "Path not found"
+                };
+                row(4, message, color(app.colors, Color::LightRed));
+            }
+            row(5, "Enter Start · Esc", quiet);
+            draw_field(frame, 2, top + 3, room, "", directory);
+        }
+        (None, None) => {
+            if app.status.is_empty() {
+                row(1, "j/k gg ^U/D Enter", quiet);
+                row(
+                    2,
+                    if room < 24 {
+                        "r/d Manage · Esc"
+                    } else {
+                        "r Rename · d Trash · Esc"
+                    },
+                    quiet,
+                );
+            } else {
+                frame.render_widget(
+                    Paragraph::new(app.status.as_str())
+                        .style(quiet)
+                        .wrap(Wrap { trim: true }),
+                    Rect::new(2, top + 1, room, 2),
+                );
+            }
+        }
     }
 }
 
@@ -522,6 +637,23 @@ fn footer(frame: &mut Frame, app: &App, windows: &HashMap<Model, u64>, width: u1
     }
 }
 
+fn draw_field(frame: &mut Frame, x: u16, y: u16, width: u16, label: &str, value: &str) {
+    let capacity = usize::from(width).saturating_sub(label.width());
+    let mut used = 0;
+    let mut start = value.len();
+    for (i, ch) in value.char_indices().rev() {
+        used += ch.width().unwrap_or(0);
+        if used > capacity {
+            break;
+        }
+        start = i;
+    }
+    let rendered = format!("{label}{}", &value[start..]);
+    let len = rendered.width() as u16;
+    text(frame, x, y, width, rendered);
+    frame.set_cursor_position((x + len, y));
+}
+
 fn draw_dialog(
     frame: &mut Frame,
     app: &App,
@@ -543,29 +675,14 @@ fn draw_dialog(
                 "Enter Save   Esc Cancel",
             )
         }
-        Dialog::New(NewDialog::Edit {
+        Dialog::New {
             directory,
             error: message,
             ..
-        }) => {
+        } => {
             field = Some(("Directory: ", directory.as_str()));
             error = message.as_deref();
-            (
-                "Start new session?".into(),
-                Vec::new(),
-                "Enter Confirm directory   Esc Cancel",
-            )
-        }
-        Dialog::New(NewDialog::Confirm { directory, .. }) => {
-            let project = directory
-                .file_name()
-                .unwrap_or(directory.as_os_str())
-                .to_string_lossy();
-            (
-                "Start new session?".into(),
-                vec![project.into_owned(), directory.display().to_string()],
-                "Enter Start   Esc Cancel",
-            )
+            ("New session".into(), Vec::new(), "Enter Start   Esc Cancel")
         }
         Dialog::Trash(targets) => {
             let limit = usize::from(height.saturating_sub(6)).clamp(1, 4);
@@ -613,19 +730,7 @@ fn draw_dialog(
         row += 1;
     }
     if let Some((label, value)) = field {
-        let capacity = usize::from(w.saturating_sub(4).saturating_sub(label.width() as u16));
-        let chars: Vec<_> = value
-            .chars()
-            .rev()
-            .scan(capacity, |left, ch| {
-                *left = left.checked_sub(ch.width().unwrap_or(0))?;
-                Some(ch)
-            })
-            .collect();
-        let rendered = format!("{label}{}", chars.iter().rev().collect::<String>());
-        let len = rendered.width() as u16;
-        text(frame, x + 2, row, w - 4, rendered);
-        frame.set_cursor_position((x + 2 + len, row));
+        draw_field(frame, x + 2, row, w - 4, label, value);
         row += 1;
     }
     if let Some(message) = error {

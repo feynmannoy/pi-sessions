@@ -1,0 +1,162 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="1100" viewBox="0 0 1240 1100" role="img" aria-labelledby="title desc">
+  <title id="title">pis 会话管理 · UI 原型</title>
+  <desc id="desc">主列表与会话侧栏、打开会话加载态、成品空态及列表、重命名、删除和单次确认新建。</desc>
+  <style>
+    svg { font-family: -apple-system, 'PingFang SC', 'Noto Sans CJK SC', sans-serif; fill: #e2e9ee }
+    .ui, .ui text { font-family: Menlo, Consolas, 'PingFang SC', monospace; font-size: 11px }
+    .section { font-size: 16px; font-weight: 650; fill: #e2e9ee }
+    .note { font-size: 13px; fill: #a7b2bf }
+    .ink, .strong { fill: #e2e9ee }
+    .strong { font-weight: 700 }
+    .quiet { fill: #a7b2bf }
+    .mint { fill: #a8d8c9 }
+    .amber { fill: #f1d398 }
+    .detail { fill: #cdbb9f }
+    .error { fill: #efaaa1 }
+    .rule { stroke: #5c6773; fill: none; shape-rendering: crispEdges }
+  </style>
+  <defs>
+    <g id="terminal">
+      <rect width="560" height="234" fill="#15191f" stroke="#414b57"/>
+    </g>
+    <g id="pi" class="ui">
+      <text x="161" y="29" class="quiet">pi · ~/work/web</text>
+      <path class="rule" d="M161 41H399 M161 174H399"/>
+      <text x="161" y="67" class="ink strong">开发游戏攻略网站</text>
+      <text x="161" y="91" class="ink">已整理路线与页面目录。</text>
+      <text x="161" y="109" class="ink">接下来补齐搜索和筛选。</text>
+      <text x="161" y="196" class="quiet">&gt; </text>
+      <rect x="176" y="186" width="6" height="11" fill="#a7b2bf"/>
+      <text x="161" y="219" class="quiet">Pi · ~/work/web</text>
+    </g>
+    <g id="side">
+      <rect x=".5" y=".5" width="139" height="233" fill="#15191f" stroke="#5c6773"/>
+      <path class="rule" d="M1 25H139 M1 187H139"/>
+    </g>
+    <g id="sessions" class="ui">
+      <text x="10" y="16" class="strong">Pi sessions</text>
+      <text x="10" y="42" class="mint strong">Running · 2</text>
+      <text x="10" y="60" class="mint strong">✓ 开发攻略网站</text>
+      <text x="23" y="75" class="quiet">~/work/web</text>
+      <text x="10" y="93" class="ink"><tspan class="amber">◐</tspan> 整理前端测试</text>
+      <text x="23" y="108" class="quiet">~/work/ui</text>
+      <text x="10" y="127" class="quiet strong">Last 24 hours</text>
+      <rect x="5" y="133" width="130" height="33" fill="#302921"/>
+      <text x="10" y="147" class="amber strong">&gt; 写 MySQL 笔记</text>
+      <text x="23" y="161" class="detail">~/work/notes</text>
+      <text x="23" y="180" class="amber">Load more</text>
+    </g>
+  </defs>
+
+  <rect width="1240" height="1100" fill="#101419"/>
+  <text x="40" y="54" class="ink" font-size="30" font-weight="700">pis 会话管理 · UI 原型</text>
+  <text x="40" y="81" class="note">沿用现有终端配色。左右浮层各占 25% 宽、100% 高，不挤压后面的 Pi 窗格。</text>
+
+  <text x="40" y="123" class="section">主界面 · 会话列表基准</text>
+  <g transform="translate(40 139)" class="ui">
+    <use href="#terminal"/>
+    <path class="rule" d="M0 25H560 M140 25V208 M0 208H560"/>
+    <use href="#sessions"/>
+    <text x="154" y="16" class="strong">写 MySQL 笔记</text>
+    <rect x="154" y="42" width="391" height="51" rx="2" class="rule"/>
+    <text x="164" y="58" class="amber strong">You</text>
+    <text x="164" y="78" class="ink">帮我整理 MySQL 的索引和查询计划。</text>
+    <rect x="154" y="104" width="391" height="51" rx="2" class="rule"/>
+    <text x="164" y="120" class="mint strong">Pi</text>
+    <text x="164" y="140" class="ink">先从 B-tree 索引与 EXPLAIN 的关系讲起。</text>
+    <text x="10" y="224" class="quiet">j/k Move · a New · r Rename · d Trash</text>
+    <text x="488" y="224" class="mint">3 / 3+</text>
+  </g>
+  <text x="40" y="397" class="note">主界面和侧栏共用会话行：分组、两行布局、选中态和运行状态一致。</text>
+
+  <text x="640" y="123" class="section">Ctrl+s · 打开历史会话</text>
+  <g transform="translate(640 139)" class="ui">
+    <use href="#terminal"/>
+    <use href="#pi"/>
+    <use href="#side"/>
+    <use href="#sessions"/>
+    <text x="10" y="204" class="amber strong">◐ Opening session…</text>
+    <text x="10" y="222" class="quiet">Esc Cancel</text>
+  </g>
+  <text x="640" y="397" class="note">只更新底栏，列表不跳；首屏就绪后切换，失败则在原处显示原因。</text>
+
+  <text x="40" y="449" class="section">Ctrl+o · 没有成品</text>
+  <g transform="translate(40 465)" class="ui">
+    <use href="#terminal"/>
+    <use href="#pi"/>
+    <g transform="translate(420)">
+      <use href="#side"/>
+      <text x="10" y="16" class="strong">Artifacts</text>
+      <text x="10" y="51" class="strong">No artifacts yet</text>
+      <text x="10" y="74" class="quiet">Files and links</text>
+      <text x="10" y="90" class="quiet">from the last reply</text>
+      <text x="10" y="106" class="quiet">appear here.</text>
+      <text x="10" y="222" class="quiet">Esc Close</text>
+    </g>
+  </g>
+  <text x="40" y="723" class="note">按栏宽换行；没内容时不显示 Enter Open，也不占用底栏报状态。</text>
+
+  <text x="640" y="449" class="section">Ctrl+o · 有成品</text>
+  <g transform="translate(640 465)" class="ui">
+    <use href="#terminal"/>
+    <use href="#pi"/>
+    <g transform="translate(420)">
+      <use href="#side"/>
+      <text x="10" y="16" class="strong">Artifacts</text>
+      <text x="10" y="45" class="quiet">Last reply · 2</text>
+      <rect x="5" y="54" width="130" height="33" fill="#302921"/>
+      <text x="10" y="68" class="amber strong">&gt; guide.md</text>
+      <text x="23" y="82" class="detail">docs/guide.md</text>
+      <text x="23" y="106" class="strong">Preview</text>
+      <text x="23" y="121" class="quiet">localhost:3000</text>
+      <text x="10" y="204" class="amber">Enter Open</text>
+      <text x="10" y="222" class="quiet">Esc Close</text>
+    </g>
+  </g>
+  <text x="640" y="723" class="note">与会话侧栏共用边框、选中背景、正文和次级文字颜色。</text>
+
+  <path d="M40 766H1200" class="rule"/>
+  <text x="40" y="802" class="section">管理操作</text>
+  <text x="40" y="827" class="note">左右不挪动列表：侧栏内显示重命名与删除确认；主界面的新建只确认一次。</text>
+
+  <g transform="translate(40 853)">
+    <text class="section">r · 重命名历史会话</text>
+    <g class="ui" transform="translate(0 18)">
+      <rect width="356" height="121" fill="#15191f" stroke="#5c6773"/>
+      <text x="14" y="23" class="strong">Rename session</text>
+      <text x="14" y="45" class="quiet">写 MySQL 笔记</text>
+      <text x="14" y="69" class="ink">Name: 整理 MySQL 索引笔记</text>
+      <rect x="181" y="59" width="6" height="12" fill="#f1d398"/>
+      <path d="M0 87H356" class="rule"/>
+      <text x="14" y="107" class="amber">Enter Save</text>
+      <text x="107" y="107" class="quiet">Esc Cancel</text>
+    </g>
+    <text y="163" class="note">运行中的会话仍在原 Pi 中用 /name。</text>
+  </g>
+  <g transform="translate(442 853)">
+    <text class="section">d · 删除历史会话</text>
+    <g class="ui" transform="translate(0 18)">
+      <rect width="356" height="121" fill="#15191f" stroke="#5c6773"/>
+      <text x="14" y="23" class="strong">Move to Trash?</text>
+      <text x="14" y="56" class="ink">写 MySQL 笔记</text>
+      <path d="M0 87H356" class="rule"/>
+      <text x="14" y="107" class="amber">Enter / Y Trash</text>
+      <text x="137" y="107" class="quiet">Esc / N Cancel</text>
+    </g>
+    <text y="163" class="note">Running 组的 d 只关闭 Pi，不删除存档。</text>
+  </g>
+  <g transform="translate(844 853)">
+    <text class="section">a · 一次回车新建</text>
+    <g class="ui" transform="translate(0 18)">
+      <rect width="356" height="121" fill="#15191f" stroke="#5c6773"/>
+      <text x="14" y="23" class="strong">New session</text>
+      <text x="14" y="45" class="ink">Directory: ~/work/notse</text>
+      <text x="14" y="69" class="error">Directory not found.</text>
+      <path d="M0 87H356" class="rule"/>
+      <text x="14" y="107" class="amber">Enter Start</text>
+      <text x="107" y="107" class="quiet">Esc Cancel</text>
+    </g>
+    <text y="163" class="note">目录有效直接启动；无效留在输入框。</text>
+  </g>
+  <text x="40" y="1063" class="note">背景色仅示意终端外观；Yazi 的透明度需在真实终端验收，不在这张图里预设。</text>
+</svg>

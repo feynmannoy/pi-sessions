@@ -30,11 +30,12 @@ const KEYS: &str = "Keys: j/k Move · gg/G First/last loaded · Ctrl+U/D Half pa
 enum Action {
     Quit,
     Visit(String),
-    Launch {
-        session: Option<Session>,
-        cwd: Option<PathBuf>,
-        open: bool,
-    },
+    Launch(Launch),
+}
+
+enum Launch {
+    Resume(Session),
+    New(PathBuf),
 }
 
 struct Mutation {
@@ -53,20 +54,12 @@ enum Row {
     More,
 }
 
-enum NewDialog {
-    Edit {
+enum Dialog {
+    New {
         directory: String,
         base: PathBuf,
         error: Option<String>,
     },
-    Confirm {
-        directory: PathBuf,
-        base: PathBuf,
-    },
-}
-
-enum Dialog {
-    New(NewDialog),
     Rename(String),
     Trash(Vec<Session>),
 }
@@ -86,8 +79,10 @@ enum Selection {
 }
 
 struct App {
-    index: Index,
-    previews: Previews,
+    index: Option<Index>,
+    previews: Option<Previews>,
+    sidebar: Option<PathBuf>,
+    history_changed: bool,
     sessions: Vec<Session>,
     selected: usize,
     top: usize,
@@ -114,7 +109,51 @@ struct App {
     colors: bool,
 }
 
+fn session_order(a: &Session, b: &Session) -> std::cmp::Ordering {
+    b.file
+        .modified
+        .cmp(&a.file.modified)
+        .then_with(|| a.file.path.cmp(&b.file.path))
+}
+
 impl App {
+    fn new(
+        index: Option<Index>,
+        previews: Option<Previews>,
+        active: Vec<(PathBuf, tmux::ActiveWindow)>,
+    ) -> Self {
+        Self {
+            index,
+            previews,
+            sidebar: None,
+            history_changed: false,
+            sessions: Vec::new(),
+            selected: 0,
+            top: 0,
+            offset: 0,
+            remaining: false,
+            loading: true,
+            revealing: false,
+            revealed: HashSet::new(),
+            rows: Vec::new(),
+            positions: Vec::new(),
+            pending: None,
+            restore: None,
+            desired: None,
+            preview: None,
+            preview_layout: ui::PreviewLayout::default(),
+            status: String::new(),
+            opening: None,
+            spinner: spinner_frame(0),
+            active,
+            live: Vec::new(),
+            marked: HashSet::new(),
+            dialog: None,
+            pending_g: false,
+            colors: std::env::var_os("NO_COLOR").is_none(),
+        }
+    }
+
     fn current_row(&self) -> Option<Row> {
         self.rows.get(*self.positions.get(self.selected)?).copied()
     }
@@ -186,10 +225,13 @@ impl App {
                     let index = self.live.len();
                     self.rows
                         .extend([Row::Live(index, false), Row::Live(index, true)]);
-                    let (title, cwd) = metadata.map_or_else(
+                    let (mut title, cwd) = metadata.map_or_else(
                         || ("New session".into(), window.cwd.clone()),
                         |s| (s.title, s.cwd),
                     );
+                    if !window.title.is_empty() {
+                        title.clone_from(&window.title);
+                    }
                     self.live.push(LiveWindow {
                         path: path.clone(),
                         file,
@@ -251,8 +293,15 @@ impl App {
 
     fn collect(&mut self, mut refresh_preview: bool) -> bool {
         let mut dirty = false;
-        while let Ok(batch) = self.index.batches.try_recv() {
-            let was_more = self.revealing && matches!(self.current_row(), Some(Row::More));
+        let mut out_of_order = false;
+        while let Some(batch) = self
+            .index
+            .as_ref()
+            .and_then(|index| index.batches.try_recv().ok())
+        {
+            let was_more = self.revealing
+                && !batch.revealed.is_empty()
+                && matches!(self.current_row(), Some(Row::More));
             self.restore = if was_more {
                 batch
                     .sessions
@@ -261,13 +310,23 @@ impl App {
             } else {
                 self.restore.take().or_else(|| self.selection())
             };
-            self.loading = batch.waiting;
-            self.revealing = false;
+            self.revealing &= batch.revealed.is_empty() && batch.remaining;
+            self.loading = batch.waiting || self.revealing;
             self.remaining = batch.remaining;
             self.revealed.extend(batch.revealed);
+            out_of_order |= self
+                .sessions
+                .last()
+                .zip(batch.sessions.first())
+                .is_some_and(|(last, first)| session_order(last, first).is_gt());
             self.sessions.extend(batch.sessions);
-            self.rebuild_rows();
             dirty = true;
+        }
+        if dirty {
+            if out_of_order {
+                self.sessions.sort_unstable_by(session_order);
+            }
+            self.rebuild_rows();
         }
         if let Some(pending) = &self.pending {
             let result = match pending.try_recv() {
@@ -280,6 +339,7 @@ impl App {
                 }),
             };
             if let Some(result) = result {
+                self.history_changed |= result.updated.is_some() || !result.removed.is_empty();
                 self.pending = None;
                 self.restore = self.selection().filter(|selection| {
                     !matches!(selection, Selection::File(path) if result.removed.contains(path))
@@ -298,12 +358,7 @@ impl App {
                 {
                     *session = updated;
                     refresh_preview = true;
-                    self.sessions.sort_unstable_by(|a, b| {
-                        b.file
-                            .modified
-                            .cmp(&a.file.modified)
-                            .then_with(|| a.file.path.cmp(&b.file.path))
-                    });
+                    self.sessions.sort_unstable_by(session_order);
                 }
                 self.status = result.status;
                 self.rebuild_rows();
@@ -319,6 +374,9 @@ impl App {
             self.rebuild_rows();
             dirty = true;
         }
+        let Some(previews) = &self.previews else {
+            return dirty;
+        };
         let desired = self
             .current()
             .map(|session| &session.file)
@@ -343,13 +401,13 @@ impl App {
             }
             self.desired = desired;
             if let Some(file) = &self.desired {
-                self.previews.select(file);
+                previews.select(file);
             } else {
-                self.previews.cancel();
+                previews.cancel();
             }
             dirty = true;
         }
-        while let Ok((file, preview)) = self.previews.results.try_recv() {
+        while let Ok((file, preview)) = previews.results.try_recv() {
             if self.desired.as_ref() == Some(&file) {
                 self.preview_layout = ui::PreviewLayout::default();
                 self.preview = Some(preview);
@@ -360,7 +418,24 @@ impl App {
     }
 
     fn load_more(&mut self) {
-        if self.remaining && !self.loading && self.index.next.send(()).is_ok() {
+        if !self.remaining || self.loading {
+            return;
+        }
+        if self.index.is_none()
+            && let Some(root) = &self.sidebar
+        {
+            let known = self
+                .sessions
+                .iter()
+                .map(|session| session.file.path.clone())
+                .collect();
+            self.index = Some(Index::excluding(root.clone(), known));
+        }
+        if self
+            .index
+            .as_ref()
+            .is_some_and(|index| index.next.send(()).is_ok())
+        {
             self.loading = true;
             self.revealing = true;
         }
@@ -411,6 +486,48 @@ impl App {
         });
     }
 
+    fn launch(
+        &mut self,
+        terminal: &mut DefaultTerminal,
+        windows: &HashMap<Model, u64>,
+        manager: &tmux::Manager,
+        root: &Path,
+        launch: &Launch,
+    ) -> io::Result<String> {
+        let (label, session, cwd) = match launch {
+            Launch::Resume(session) => ("Opening session…", Some(session), None),
+            Launch::New(cwd) => ("Starting new session…", None, Some(cwd.as_path())),
+        };
+        self.dialog = None;
+        let mut back = false;
+        let result = manager.open(root, session, cwd, session.is_some(), |tick| {
+            while event::poll(Duration::ZERO)? {
+                if let Event::Key(key) = event::read()?
+                    && key.kind != KeyEventKind::Release
+                {
+                    let ctrl = key.modifiers == KeyModifiers::CONTROL;
+                    back = self.sidebar.is_some() && ctrl && key.code == KeyCode::Char('q');
+                    if matches!(key.code, KeyCode::Esc | KeyCode::Char('q'))
+                        || (self.sidebar.is_some() && ctrl && key.code == KeyCode::Char('s'))
+                    {
+                        return Ok(true);
+                    }
+                }
+            }
+            if let Some(tick) = tick {
+                self.opening = Some((label, spinner_frame(tick)));
+                terminal.draw(|frame| ui::draw(frame, self, windows))?;
+            }
+            Ok(false)
+        });
+        self.opening = None;
+        if back {
+            Ok(manager.picker().into())
+        } else {
+            result
+        }
+    }
+
     fn run(
         &mut self,
         terminal: &mut DefaultTerminal,
@@ -454,8 +571,15 @@ impl App {
             }
             let interval = if self.loading || (self.desired.is_some() && self.preview.is_none()) {
                 12
-            } else {
+            } else if self.pending.is_some()
+                || self
+                    .active
+                    .iter()
+                    .any(|(_, window)| window.state == tmux::WindowState::Working)
+            {
                 40
+            } else {
+                150
             };
             if !event::poll(Duration::from_millis(interval))? {
                 continue;
@@ -470,8 +594,17 @@ impl App {
             };
             dirty = true;
             let size = terminal.size()?;
-            let fits = ui::fits(size.width, size.height);
+            let fits = ui::fits(size.width, size.height, self.sidebar.is_some());
             let page = size.height.saturating_sub(5);
+            if self.sidebar.is_some()
+                && key.modifiers == KeyModifiers::CONTROL
+                && key.code == KeyCode::Char('q')
+            {
+                if self.pending.is_none() {
+                    return Ok(Action::Visit(manager.picker().into()));
+                }
+                continue;
+            }
             if key.code != KeyCode::Char('g') {
                 self.pending_g = false;
             }
@@ -483,72 +616,37 @@ impl App {
                     self.dialog = None;
                 } else if fits {
                     match dialog {
-                        Dialog::New(new) => {
-                            let mut transition = None;
-                            match new {
-                                NewDialog::Edit {
-                                    directory,
-                                    base,
-                                    error,
-                                } => match key.code {
-                                    KeyCode::Enter => {
-                                        match resolve_new_directory(directory, base) {
-                                            Ok(path) => {
-                                                transition = Some(NewDialog::Confirm {
-                                                    directory: path,
-                                                    base: base.clone(),
-                                                });
-                                            }
-                                            Err(message) => *error = Some(message),
-                                        }
-                                    }
-                                    KeyCode::Backspace => {
-                                        directory.pop();
-                                        *error = None;
-                                    }
-                                    KeyCode::Char('u')
-                                        if key.modifiers.contains(KeyModifiers::CONTROL) =>
-                                    {
-                                        directory.clear();
-                                        *error = None;
-                                    }
-                                    KeyCode::Char(ch)
-                                        if !key.modifiers.intersects(
-                                            KeyModifiers::CONTROL | KeyModifiers::ALT,
-                                        ) && !ch.is_control()
-                                            && directory.chars().count() < 4096 =>
-                                    {
-                                        directory.push(ch);
-                                        *error = None;
-                                    }
-                                    _ => {}
-                                },
-                                NewDialog::Confirm { directory, base }
-                                    if key.code == KeyCode::Enter =>
-                                {
-                                    if directory.is_dir() {
-                                        return Ok(Action::Launch {
-                                            session: None,
-                                            cwd: Some(directory.clone()),
-                                            open: false,
-                                        });
-                                    }
-                                    let message = format!(
-                                        "Cannot start: directory does not exist: {}",
-                                        directory.display()
-                                    );
-                                    transition = Some(NewDialog::Edit {
-                                        directory: directory.display().to_string(),
-                                        base: base.clone(),
-                                        error: Some(message),
-                                    });
+                        Dialog::New {
+                            directory,
+                            base,
+                            error,
+                        } => match key.code {
+                            KeyCode::Enter => match resolve_new_directory(directory, base) {
+                                Ok(path) => {
+                                    return Ok(Action::Launch(Launch::New(path)));
                                 }
-                                _ => {}
+                                Err(message) => *error = Some(message),
+                            },
+                            KeyCode::Backspace => {
+                                directory.pop();
+                                *error = None;
                             }
-                            if let Some(next) = transition {
-                                *new = next;
+                            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                                directory.clear();
+                                *error = None;
                             }
-                        }
+                            KeyCode::Char(ch)
+                                if !key
+                                    .modifiers
+                                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                                    && !ch.is_control()
+                                    && directory.chars().count() < 4096 =>
+                            {
+                                directory.push(ch);
+                                *error = None;
+                            }
+                            _ => {}
+                        },
                         Dialog::Trash(targets)
                             if matches!(key.code, KeyCode::Enter | KeyCode::Char('y' | 'Y')) =>
                         {
@@ -570,8 +668,9 @@ impl App {
                                     let pi = pi.clone();
                                     self.mutate("Renaming…", move || {
                                         let status = pi.rename(&session, &name);
-                                        let updated = FileKey::read(session.file.path)
+                                        let updated = FileKey::read(session.file.path.clone())
                                             .ok()
+                                            .filter(|file| file != &session.file)
                                             .and_then(session::metadata);
                                         Mutation {
                                             status,
@@ -603,7 +702,11 @@ impl App {
                 }
                 continue;
             }
-            if matches!(key.code, KeyCode::Esc | KeyCode::Char('q')) {
+            if matches!(key.code, KeyCode::Esc | KeyCode::Char('q'))
+                || (self.sidebar.is_some()
+                    && key.code == KeyCode::Char('s')
+                    && key.modifiers == KeyModifiers::CONTROL)
+            {
                 if self.pending.is_none() {
                     return Ok(Action::Quit);
                 }
@@ -619,11 +722,11 @@ impl App {
                 KeyCode::Char('a') if self.pending.is_none() => {
                     match manager.directory() {
                         Ok(base) => {
-                            self.dialog = Some(Dialog::New(NewDialog::Edit {
+                            self.dialog = Some(Dialog::New {
                                 directory: self.new_session_directory(&base).display().to_string(),
                                 base,
                                 error: None,
-                            }));
+                            });
                         }
                         Err(error) => self.status = error.to_string(),
                     }
@@ -654,7 +757,11 @@ impl App {
                     continue;
                 }
                 KeyCode::Char('G') => {
-                    self.move_to((self.sessions.len() + self.live.len()).saturating_sub(1));
+                    let more = self
+                        .positions
+                        .last()
+                        .is_some_and(|&row| matches!(self.rows[row], Row::More));
+                    self.move_to(self.positions.len().saturating_sub(1 + usize::from(more)));
                     continue;
                 }
                 KeyCode::PageUp => {
@@ -716,6 +823,9 @@ impl App {
                 if matches!(key.code, KeyCode::Enter | KeyCode::Char('o' | 'l')) {
                     return Ok(Action::Visit(window.id.clone()));
                 }
+                if key.code == KeyCode::Char('r') {
+                    self.status = "Rename in Pi with /name.".into();
+                }
                 continue;
             }
             let Some(session) = self.current() else {
@@ -726,11 +836,7 @@ impl App {
             };
             match key.code {
                 KeyCode::Enter | KeyCode::Char('o' | 'l') => {
-                    return Ok(Action::Launch {
-                        session: Some(session.clone()),
-                        cwd: None,
-                        open: true,
-                    });
+                    return Ok(Action::Launch(Launch::Resume(session.clone())));
                 }
                 KeyCode::Char('r') => {
                     if manager.active()?.contains_key(&session.file.path) {
@@ -805,7 +911,7 @@ pub fn run_cli(program: &str) -> std::process::ExitCode {
 fn run(program: &str) -> io::Result<()> {
     let mut args = std::env::args_os().skip(1).peekable();
     if args.next_if(|arg| arg == "--pis-popup").is_some() {
-        return popup::run(args.map(|arg| arg.to_string_lossy().into_owned()));
+        return popup::run(args);
     }
     if args.next_if(|arg| arg == "--pis-picker").is_some() {
         let root = args
@@ -897,78 +1003,49 @@ fn browse(terminal: &mut DefaultTerminal, root: PathBuf, manager: tmux::Manager)
     let mut revealed = HashSet::new();
     let mut marked = HashSet::new();
     let mut status = String::new();
-    let colors = std::env::var_os("NO_COLOR").is_none();
     loop {
-        let mut app = App {
-            index: Index::new(
-                root.clone(),
-                revealed.clone(),
-                metadata.clone(),
-                discovery.clone(),
-            ),
-            previews: Previews::new(previews.clone()),
-            sessions: Vec::new(),
-            selected: 0,
-            top: 0,
-            offset: 0,
-            remaining: false,
-            loading: true,
-            revealing: false,
-            revealed,
-            rows: Vec::new(),
-            positions: Vec::new(),
-            pending: None,
-            restore,
-            desired: None,
-            preview: None,
-            preview_layout: ui::PreviewLayout::default(),
-            status,
-            opening: None,
-            spinner: spinner_frame(0),
-            active: manager.running()?,
-            live: Vec::new(),
-            marked,
-            dialog: None,
-            pending_g: false,
-            colors,
-        };
+        let index = Index::new(
+            root.clone(),
+            revealed.clone(),
+            metadata.clone(),
+            discovery.clone(),
+        );
+        let mut app = App::new(
+            Some(index),
+            Some(Previews::new(previews.clone())),
+            manager.running()?,
+        );
+        app.revealed = revealed;
+        app.restore = restore;
+        app.status = status;
+        app.marked = marked;
         app.rebuild_rows();
         let action = app.run(terminal, &catalogue, &mut windows, &pi, &manager)?;
         restore = app.selection();
-        if let Some(path) = &snapshot {
-            let _ = popup::save_snapshot(path, &app.sessions, app.remaining);
-        }
+        let published = snapshot.as_ref().and_then(|path| {
+            popup::save_snapshot(path, &app.sessions, app.remaining).ok()?;
+            FileKey::read(path.to_path_buf()).ok()
+        });
         let result = match action {
             Action::Quit => {
                 discovery = DiscoveryCache::default();
                 manager.leave()
             }
             Action::Visit(window) => manager.visit(&window),
-            Action::Launch { session, cwd, open } => {
-                let label = if open {
-                    "Opening session…"
-                } else {
-                    "Starting new session…"
-                };
-                manager.open(&root, session.as_ref(), cwd.as_deref(), open, |tick| {
-                    while event::poll(Duration::ZERO)? {
-                        if matches!(event::read()?, Event::Key(key) if key.kind != KeyEventKind::Release && matches!(key.code, KeyCode::Esc | KeyCode::Char('q'))) {
-                            return Ok(true);
-                        }
-                    }
-                    if let Some(tick) = tick {
-                        app.dialog = None;
-                        app.opening = Some((label, spinner_frame(tick)));
-                        terminal.draw(|frame| ui::draw(frame, &mut app, &windows))?;
-                    }
-                    Ok(false)
-                }).and_then(|window| manager.visit(&window))
-            }
+            Action::Launch(launch) => app
+                .launch(terminal, &windows, &manager, &root, &launch)
+                .and_then(|window| manager.visit(&window)),
         };
         status = result
             .err()
             .map_or(String::new(), |error| error.to_string());
         revealed = app.revealed;
+        if let Some(path) = &snapshot
+            && let Ok(current) = FileKey::read(path.to_path_buf())
+            && Some(current) != published
+        {
+            revealed.extend(popup::revealed_from_snapshot(path));
+        }
         marked = app.marked;
     }
 }

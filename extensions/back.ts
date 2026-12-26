@@ -1,16 +1,22 @@
 import type { AgentActivityOutcome, ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { autoName } from "./auto-name.ts";
 
 export default function (pi: ExtensionAPI) {
 	const picker = process.env.PIS_TMUX_PICKER;
 	const pane = process.env.TMUX_PANE;
 	if (picker && pane) {
+		const nameSession = autoName(pi);
+		const publishName = (name?: string) => pi.exec("tmux", ["set-option", "-w", "-t", pane, "@pis-title",
+			(name ?? "").replace(/[\r\n\t]/g, " ")]);
 		let outcome: AgentActivityOutcome | undefined;
 		pi.on("session_start", async (event, ctx) => {
 			await pi.exec("tmux", ["set-option", "-w", "-t", pane, "@pis-file", ctx.sessionManager.getSessionFile() ?? ""]);
+			await publishName(pi.getSessionName());
 			if (event.reason !== "reload") {
 				await pi.exec("tmux", ["set-option", "-wu", "-t", pane, "@pis-state"]);
 			}
 		});
+		pi.on("session_info_changed", async event => { await publishName(event.name); });
 		pi.on("agent_start", async () => {
 			outcome = undefined;
 			await pi.exec("tmux", ["set-option", "-w", "-t", pane, "@pis-state", "working"]);
@@ -18,12 +24,13 @@ export default function (pi: ExtensionAPI) {
 		pi.on("agent_before_settle", (event) => {
 			outcome = event.outcome;
 		});
-		pi.on("agent_settled", async (event) => {
+		pi.on("agent_settled", async (event, ctx) => {
 			const clear = `set-option -wu -t ${pane} @pis-state`;
 			if (event.aborted || outcome !== "completed") {
 				await pi.exec("tmux", ["set-option", "-wu", "-t", pane, "@pis-state"]);
 				return;
 			}
+			nameSession(ctx);
 			// Mark only if this window isn't being viewed, including detached sessions.
 			await pi.exec("tmux", ["if-shell", "-F", "-t", pane,
 				"#{?window_active,#{?session_attached,0,1},1}",

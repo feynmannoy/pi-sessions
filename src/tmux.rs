@@ -70,7 +70,7 @@ const FORMAT: &str = "#{session_id}\t#{window_id}";
 const ROOT_OPTION: &str = "@pis-root";
 const PICKER_ROOT_OPTION: &str = "@pis-picker-root";
 const PICKER_OPTION: &str = "@pis-picker";
-const PICKER_UI: &str = "2";
+const PICKER_UI: &str = "3";
 const START_TIMEOUT: Duration = Duration::from_secs(12);
 
 fn without_newline(bytes: &[u8]) -> &[u8] {
@@ -284,14 +284,17 @@ pub fn enter(root: &Path, explicit_root: bool) -> io::Result<()> {
         run(&["unbind-key", "-q", "-n", key])?;
     }
     run(&["bind-key", "-n", "C-l", "select-window", "-t", picker])?;
+    run(&["bind-key", "-n", "C-q", "select-window", "-t", picker])?;
     run(&[
-        "bind-key",
-        "-n",
-        "C-q",
-        "if-shell",
-        "-F",
-        "#{==:#{@pis-managed},1}",
-        &format!("kill-window ; select-window -t {picker}"),
+        "set-environment",
+        "-t",
+        session,
+        "PIS_AUTO_NAME",
+        if env::var("PIS_AUTO_NAME").as_deref() == Ok("0") {
+            "0"
+        } else {
+            "1"
+        },
     ])?;
     bind_popups()?;
     run(&["select-window", "-t", picker])?;
@@ -324,19 +327,25 @@ fn bind_popups() -> io::Result<()> {
     let side_width = format!(
         "w=#{{client_width}}; n=$((w / {fraction})); [ \"$n\" -ge {min} ] || n={min}; [ \"$n\" -le \"$w\" ] || n=$w; "
     );
-    for (key, mode, title, x, border) in [
-        ("C-s", "hop", " Sessions ", "0", "5c6773"),
-        ("C-o", "artifacts", " Artifacts ", "R", "ecc783"),
+    let style = match crate::ui::RULE {
+        ratatui::style::Color::Rgb(r, g, b) if env::var_os("NO_COLOR").is_none() => {
+            format!("-S 'fg=##{r:02x}{g:02x}{b:02x}' ")
+        }
+        _ => String::new(),
+    };
+    for (key, mode, x, context) in [
+        (
+            "C-s",
+            "hop",
+            "0",
+            "#{q:session_id} #{q:@pis-picker} #{q:window_id} #{q:@pis-root} #{q:@pis-hop-cache}",
+        ),
+        ("C-o", "artifacts", "R", "#{q:pane_id}"),
     ] {
         // display-popup does not expand formats in its argv. run-shell does, with the
         // keypress's pane and client as context; quote those before invoking tmux.
-        let style = if env::var_os("NO_COLOR").is_none() {
-            format!("-S 'fg=##{border}' ")
-        } else {
-            String::new()
-        };
         let job = format!(
-            "{side_width}exec tmux -L pis display-popup -E -c #{{q:client_name}} -t #{{q:pane_id}} -d #{{q:pane_current_path}} -w \"$n\" -h 90% -x {x} -y C {style}-T '{title}' {exe} --pis-popup {mode} #{{q:pane_id}}"
+            "{side_width}exec tmux -L pis display-popup -E -c #{{q:client_name}} -t #{{q:pane_id}} -d #{{q:pane_current_path}} -w \"$n\" -h 100% -x {x} -y 0 {style} {exe} --pis-popup {mode} {context}"
         );
         run(&["bind-key", "-n", key, "run-shell", "-b", &job])?;
     }
@@ -368,20 +377,9 @@ pub(crate) fn pane_path(pane: &str, format: &str) -> io::Result<PathBuf> {
         .map(|bytes| path_from_bytes(without_newline(&bytes)))
 }
 
-pub(crate) fn close_pi(pane: &str) -> io::Result<()> {
-    let window = run(&[
-        "display-message",
-        "-p",
-        "-t",
-        pane,
-        "#{?#{==:#{@pis-managed},1},#{window_id},}",
-    ])?;
-    let window = window.trim_end();
-    if !window.is_empty() {
-        let manager = Manager::for_popup(pane)?;
-        run(&["select-window", "-t", &manager.picker])?;
-        manager.close(window)?;
-    }
+pub(crate) fn back_to_picker(pane: &str) -> io::Result<()> {
+    let manager = Manager::for_popup(pane)?;
+    run(&["select-window", "-t", manager.picker()])?;
     Ok(())
 }
 
@@ -398,6 +396,7 @@ pub struct ActiveWindow {
     pub entered: u128,
     pub state: WindowState,
     pub cwd: PathBuf,
+    pub title: String,
 }
 
 pub struct Manager {
@@ -406,6 +405,14 @@ pub struct Manager {
 }
 
 impl Manager {
+    pub(crate) fn from_ids(session: String, picker: String) -> Self {
+        Self { session, picker }
+    }
+
+    pub(crate) fn picker(&self) -> &str {
+        &self.picker
+    }
+
     pub fn here() -> io::Result<Self> {
         let pane = env::var("TMUX_PANE").map_err(io::Error::other)?;
         let session = run(&["display-message", "-p", "-t", &pane, "#{session_id}"])?;
@@ -417,11 +424,21 @@ impl Manager {
     }
 
     pub(crate) fn for_popup(pane: &str) -> io::Result<Self> {
-        let session = run(&["display-message", "-p", "-t", pane, "#{session_id}"])?;
-        let picker = run(&["display-message", "-p", "-t", pane, "#{@pis-picker}"])?;
+        let ids = run(&[
+            "display-message",
+            "-p",
+            "-t",
+            pane,
+            "#{session_id}\t#{@pis-picker}",
+        ])?;
+        let (session, picker) = ids
+            .trim_end_matches('\n')
+            .split_once('\t')
+            .filter(|(session, picker)| !session.is_empty() && !picker.is_empty())
+            .ok_or_else(|| io::Error::other("could not identify the pis picker"))?;
         Ok(Self {
-            session: session.trim_end().into(),
-            picker: picker.trim_end().into(),
+            session: session.into(),
+            picker: picker.into(),
         })
     }
 
@@ -441,12 +458,12 @@ impl Manager {
             "-t",
             &self.session,
             "-F",
-            "#{window_id}\t#{@pis-entered}\t#{@pis-state}\t#{@pis-managed}\t#{pane_current_path}\t#{@pis-file}",
+            "#{window_id}\t#{@pis-entered}\t#{@pis-state}\t#{@pis-managed}\t#{@pis-title}\t#{pane_current_path}\t#{@pis-file}",
         ])?;
         Ok(list
             .lines()
             .filter_map(|line| {
-                let mut fields = line.splitn(6, '\t');
+                let mut fields = line.splitn(7, '\t');
                 let id = fields.next()?;
                 let entered = fields.next()?.parse().unwrap_or_default();
                 let state = match fields.next()? {
@@ -455,6 +472,7 @@ impl Manager {
                     _ => WindowState::Idle,
                 };
                 let managed = fields.next()?;
+                let title = single_line(fields.next()?);
                 let cwd = PathBuf::from(fields.next()?);
                 let path = fields.next()?;
                 (managed == "1" || !path.is_empty()).then(|| {
@@ -465,6 +483,7 @@ impl Manager {
                             entered,
                             state,
                             cwd,
+                            title,
                         },
                     )
                 })
