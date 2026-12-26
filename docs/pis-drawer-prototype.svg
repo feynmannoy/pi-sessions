@@ -1,0 +1,147 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1240" height="800" viewBox="0 0 1240 800" role="img" aria-labelledby="title desc">
+  <title id="title">pis 浮层改版对比</title>
+  <desc id="desc">对比现有左右浮层与新版布局：左侧是会话，右侧是工作区，最后一轮成品用居中固定矮窗展示。新版底部提示收为一行，打开浮层不改变 Pi 的窗格尺寸。</desc>
+  <style>
+    text { font-family: 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', sans-serif }
+    .terminal text { font-family: Menlo, Consolas, 'PingFang SC', monospace; font-size: 11px }
+    .heading { fill: #e2e9ee; font-size: 17px; font-weight: 650 }
+    .caption { fill: #a7b2bf; font-size: 13px }
+    .ink, .strong { fill: #e2e9ee }
+    .strong { font-weight: 700 }
+    .quiet { fill: #a7b2bf }
+    .mint { fill: #a8d8c9 }
+    .amber { fill: #f1d398 }
+    .detail { fill: #cdbb9f }
+    .outer { fill: #15191f; stroke: #414b57 }
+    .edge { stroke: #5c6773; fill: none; shape-rendering: crispEdges }
+    .editor { stroke: #687584; fill: none; shape-rendering: crispEdges }
+  </style>
+  <defs>
+    <g id="pi-view" class="terminal">
+      <text x="10" y="29" class="quiet">Pi · ~/work/pi-web</text>
+      <text x="10" y="69" class="ink">会话切换逻辑已经整理完。</text>
+      <text x="10" y="89" class="ink">接下来检查几个边界状态。</text>
+      <path d="M0 184.5H248 M0 222.5H248" class="editor"/>
+      <text x="10" y="207" class="ink">&gt; 看一下这次的改动</text>
+      <rect x="134" y="197" width="6" height="11" fill="#a7b2bf"/>
+      <text x="10" y="242" class="quiet">pi-web · Context 18%</text>
+    </g>
+    <g id="sessions" class="terminal">
+      <text x="11" y="27" class="strong">Sessions</text>
+      <text x="11" y="63" class="mint">Running · 2</text>
+      <text x="11" y="84" class="ink">✓ 检查会话切换</text>
+      <text x="23" y="100" class="quiet">pi-web</text>
+      <text x="11" y="121" class="ink">  重构目录索引</text>
+      <text x="23" y="137" class="quiet">scratch</text>
+      <text x="11" y="159" class="quiet">Within 24h</text>
+      <rect x="5" y="168" width="128" height="34" fill="#302921"/>
+      <text x="11" y="182" class="amber">&gt; 写 MySQL 笔记</text>
+      <text x="23" y="197" class="detail">notes</text>
+    </g>
+    <g id="artifacts" class="terminal">
+      <text x="11" y="27" class="strong">Artifacts</text>
+      <text x="11" y="63" class="quiet">Last reply · 2</text>
+      <rect x="5" y="70" width="128" height="34" fill="#302921"/>
+      <text x="11" y="84" class="amber">&gt; guide.md</text>
+      <text x="23" y="99" class="detail">docs/guide.md</text>
+      <text x="23" y="121" class="ink">Preview</text>
+      <text x="23" y="137" class="quiet">localhost:3000</text>
+    </g>
+    <g id="artifact-window" class="terminal">
+      <rect width="356" height="218" class="outer"/>
+      <text x="19" y="28" class="quiet">Pi · ~/work/pi-web</text>
+      <path d="M19 178.5H337 M19 198.5H337" class="editor"/>
+      <text x="28" y="193" class="ink">&gt; 看一下这次的改动</text>
+      <text x="19" y="211" class="quiet">pi-web</text>
+      <rect x="52.5" y="52.5" width="251" height="113" fill="#15191f" stroke="#5c6773"/>
+      <text x="65" y="71" class="strong">Artifacts</text>
+    </g>
+    <g id="crop-pi" class="terminal">
+      <text x="0" y="28" class="quiet">Pi · ~/work/pi-web</text>
+      <text x="0" y="68" class="ink">继续整理会话列表。</text>
+      <path d="M0 148.5H172 M0 186.5H172" class="editor"/>
+      <text x="10" y="172" class="ink">&gt; 看一下改动</text>
+      <text x="0" y="205" class="quiet">pi-web</text>
+    </g>
+  </defs>
+
+  <rect width="1240" height="800" fill="#101419"/>
+  <text x="40" y="55" class="ink" font-size="30" font-weight="700">pis 浮层改版</text>
+  <text x="40" y="84" class="caption">左侧看会话，右侧看工作区，中间快速看成品。浮层覆盖在 Pi 上，不改变窗格大小。</text>
+
+  <text x="40" y="126" class="heading">现在 · 弹窗</text>
+  <text x="640" y="126" class="heading">提案 · Ctrl+s 会话 / Ctrl+e 工作区</text>
+  <g transform="translate(40 143)" class="terminal">
+    <rect width="560" height="255" class="outer"/>
+    <use xlink:href="#pi-view" x="156"/>
+    <use xlink:href="#sessions"/>
+    <use xlink:href="#artifacts" x="420"/>
+    <path d="M.5 .5H139.5V254.5H.5Z M.5 37.5H139.5 M.5 213.5H139.5 M420.5 .5H559.5V254.5H420.5Z M420.5 37.5H559.5 M420.5 204.5H559.5" class="edge"/>
+    <text x="11" y="229" class="quiet">j/k gg ^U/D Enter</text>
+    <text x="11" y="245" class="quiet">r/d Manage · Esc</text>
+    <text x="431" y="221" class="amber">Enter Open</text>
+    <text x="431" y="237" class="quiet">Esc Close</text>
+  </g>
+  <g transform="translate(640 143)" class="terminal">
+    <rect width="560" height="255" class="outer"/>
+    <use xlink:href="#pi-view" x="156"/>
+    <use xlink:href="#sessions"/>
+    <path d="M139.5 0V255 M420.5 0V255" class="edge"/>
+    <text x="11" y="242" class="quiet"><tspan class="ink">Enter</tspan> Open · Esc</text>
+    <g transform="translate(420)">
+      <text x="11" y="27" class="strong">Workspace</text>
+      <text x="11" y="49" class="quiet">~/work/pi-web</text>
+      <text x="23" y="73" class="quiet">../</text>
+      <rect x="5" y="80" width="128" height="20" fill="#302921"/>
+      <text x="11" y="94" class="amber">&gt; docs/</text>
+      <text x="23" y="115" class="ink">extensions/</text>
+      <text x="23" y="136" class="ink">src/</text>
+      <text x="23" y="157" class="ink">tests/</text>
+      <text x="23" y="186" class="quiet">Cargo.toml</text>
+      <text x="23" y="207" class="quiet">README.md</text>
+      <text x="11" y="242" class="quiet"><tspan class="ink">Enter</tspan> In · h Up</text>
+    </g>
+  </g>
+  <text x="40" y="422" class="caption">底栏线挤在输入框附近，左右的提示起点也不同。</text>
+  <text x="640" y="422" class="caption">两边只留内侧竖线。右侧可进目录；文件名可见，但不打开。</text>
+  <text x="40" y="451" class="caption">为方便对比，两侧画在同一终端里；实际分别打开。深色底仅示意终端背景。</text>
+
+  <path d="M40 478.5H1200" class="edge"/>
+  <text x="40" y="516" class="heading">Ctrl+s · 加载</text>
+  <text x="442" y="516" class="heading">Ctrl+o · 有成品</text>
+  <text x="844" y="516" class="heading">Ctrl+o · 空态</text>
+
+  <g transform="translate(40 534)" class="terminal">
+    <rect width="356" height="218" class="outer"/>
+    <use xlink:href="#crop-pi" x="159"/>
+    <path d="M139.5 0V218" class="edge"/>
+    <text x="11" y="28" class="strong">Sessions</text>
+    <text x="11" y="62" class="mint">Running · 1</text>
+    <text x="11" y="82" class="ink">✓ 检查会话切换</text>
+    <text x="23" y="98" class="quiet">pi-web</text>
+    <text x="11" y="120" class="quiet">Within 24h</text>
+    <rect x="5" y="129" width="128" height="34" fill="#302921"/>
+    <text x="11" y="143" class="amber">&gt; 写 MySQL 笔记</text>
+    <text x="23" y="158" class="detail">notes</text>
+    <path d="M15 198a4 4 0 1 0 4 4" stroke="#f1d398" fill="none" stroke-width="1.2"/>
+    <text x="24" y="206" class="quiet"><tspan class="amber">Opening…</tspan> · Esc</text>
+  </g>
+  <g transform="translate(442 534)" class="terminal">
+    <use xlink:href="#artifact-window"/>
+    <text x="205" y="71" class="quiet">Last reply · 2</text>
+    <rect x="60" y="79" width="236" height="28" fill="#302921"/>
+    <text x="65" y="91" class="amber">&gt; guide.md</text>
+    <text x="79" y="103" class="detail">docs/guide.md</text>
+    <text x="79" y="122" class="ink">Preview</text>
+    <text x="79" y="134" class="quiet">http://localhost:3000</text>
+    <text x="65" y="155" class="quiet"><tspan class="ink">Enter</tspan> Open · Esc</text>
+  </g>
+  <g transform="translate(844 534)" class="terminal">
+    <use xlink:href="#artifact-window"/>
+    <text x="65" y="107" class="quiet">No artifacts in the last reply.</text>
+    <text x="65" y="155" class="quiet"><tspan class="ink">Esc</tspan> Close</text>
+  </g>
+  <text x="40" y="777" class="caption">选中项不动，底栏原位替换。</text>
+  <text x="442" y="777" class="caption">成品集中在中间，超过窗口容量就在里面滚动。</text>
+  <text x="844" y="777" class="caption">空态和有内容时尺寸一致，只保留关闭提示。</text>
+</svg>

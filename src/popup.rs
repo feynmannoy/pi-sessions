@@ -1,3 +1,5 @@
+mod workspace;
+
 use crate::{
     Action, App, Index, Selection,
     artifacts::{self, Artifact},
@@ -17,7 +19,7 @@ use ratatui::{
     DefaultTerminal, Frame,
     layout::Rect,
     style::{Color, Modifier, Style},
-    text::Line,
+    text::{Line, Span},
     widgets::{Paragraph, Wrap},
 };
 use serde::{Deserialize, Serialize};
@@ -120,12 +122,15 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> io::Result<()> {
             let cache = args.next().map(PathBuf::from).unwrap_or_default();
             with_terminal(|terminal| hop(terminal, manager, origin, root, cache))
         }
-        Some("artifacts") => {
+        Some(mode @ ("artifacts" | "workspace")) => {
             let pane = args
                 .next()
                 .and_then(|id| id.into_string().ok())
                 .ok_or_else(missing)?;
-            with_terminal(|terminal| artifact_list(terminal, &pane))
+            with_terminal(|terminal| match mode {
+                "artifacts" => artifact_list(terminal, &pane),
+                _ => workspace::run(terminal, &pane),
+            })
         }
         _ => Err(io::Error::other("unknown popup")),
     }
@@ -160,17 +165,6 @@ fn ctrl(key: KeyEvent, ch: char) -> bool {
 
 fn close(key: KeyEvent, shortcut: char) -> bool {
     key.code == KeyCode::Esc || ctrl(key, shortcut)
-}
-
-fn rule(frame: &mut Frame, y: u16, colors: bool) {
-    line(
-        frame,
-        y,
-        Line::styled(
-            "─".repeat(usize::from(frame.area().width.saturating_sub(2))),
-            color(colors, ui::RULE),
-        ),
-    );
 }
 
 fn hop(
@@ -246,8 +240,8 @@ fn artifact_list(terminal: &mut DefaultTerminal, pane: &str) -> io::Result<()> {
     result
 }
 
-const ARTIFACT_START: u16 = 3;
-const ARTIFACT_ROWS: u16 = 3;
+const ARTIFACT_START: u16 = 2;
+const ARTIFACT_ROWS: u16 = 2;
 
 fn artifact_events(
     terminal: &mut DefaultTerminal,
@@ -258,9 +252,11 @@ fn artifact_events(
     let colors = std::env::var_os("NO_COLOR").is_none();
     let mut selected = 0usize;
     let mut click = None::<(usize, Instant)>;
+    let mut top = 0;
     loop {
-        let count = usize::from(terminal.size()?.height.saturating_sub(7) / ARTIFACT_ROWS).max(1);
-        let top = selected / count * count;
+        let count =
+            usize::from(terminal.size()?.height.saturating_sub(ARTIFACT_START + 1) / ARTIFACT_ROWS);
+        top = ui::scroll_top(top, selected, count);
         terminal.draw(|frame| {
             draw_artifacts(frame, targets, top, count, selected, &status, colors);
         })?;
@@ -272,7 +268,7 @@ fn artifact_events(
                 };
                 let item = usize::from(row / ARTIFACT_ROWS);
                 let at = top + item;
-                if item >= count || at >= targets.len() || row % ARTIFACT_ROWS >= 2 {
+                if item >= count || at >= targets.len() {
                     continue;
                 }
                 let double = click.is_some_and(|(last, time)| {
@@ -330,134 +326,120 @@ fn draw_artifacts(
     colors: bool,
 ) {
     let area = frame.area();
-    let width = area.width.saturating_sub(4);
-    let footer = area.height.saturating_sub(4);
+    let width = area.width.saturating_sub(2);
+    let footer = area.height.saturating_sub(1);
     if width < 8 || footer < ARTIFACT_START {
         return;
     }
     let quiet = color(colors, ui::MUTED);
-    line(
-        frame,
-        0,
-        Line::styled("Artifacts", Style::default().add_modifier(Modifier::BOLD)),
-    );
-    rule(frame, 1, colors);
-    if !targets.is_empty() {
-        line(
+    let strong = Style::default().add_modifier(Modifier::BOLD);
+    let summary = if targets.is_empty() {
+        String::new()
+    } else {
+        format!("Last reply · {}", targets.len())
+    };
+    let summary_width = unicode_width::UnicodeWidthStr::width(summary.as_str()) as u16;
+    line(frame, 0, Line::styled("Artifacts", strong));
+    if !summary.is_empty() && width >= summary_width + 11 {
+        ui::text(
             frame,
-            2,
-            Line::styled(format!("Last reply · {}", targets.len()), quiet),
+            area.width - 1 - summary_width,
+            0,
+            summary_width,
+            Line::styled(summary, quiet),
         );
     }
+
     for (offset, artifact) in targets.iter().skip(top).take(count).enumerate() {
         let y = ARTIFACT_START + offset as u16 * ARTIFACT_ROWS;
-        if y + 1 >= footer {
-            break;
-        }
         let active = top + offset == selected;
         if active && colors {
             frame.buffer_mut().set_style(
-                Rect::new(1, y, area.width - 2, 2),
+                Rect::new(1, y, width, 2),
                 Style::default().bg(ui::SELECTED_BG),
             );
         }
         let title_style = if active {
             color(colors, ui::SELECTED_TEXT).add_modifier(Modifier::BOLD)
         } else {
-            Style::default().add_modifier(Modifier::BOLD)
+            strong
         };
-        let tone = if active {
-            ui::SELECTED_DETAIL
+        let detail_style = if active {
+            color(colors, ui::SELECTED_DETAIL)
         } else {
-            ui::MUTED
+            quiet
         };
-        let kind = ui::truncate(&artifact.kind, 8);
+        let kind = if width >= 36 {
+            ui::truncate(&artifact.kind, 8)
+        } else {
+            String::new()
+        };
         let kind_width = unicode_width::UnicodeWidthStr::width(kind.as_str()) as u16;
-        let title_width = width.saturating_sub(kind_width + 4);
-        ui::text(
+        let title_width = width - 2 - if kind_width > 0 { kind_width + 2 } else { 0 };
+        line(
             frame,
-            2,
             y,
-            2,
-            Line::styled(if active { ">" } else { " " }, title_style),
+            Line::from(vec![
+                Span::styled(if active { "> " } else { "  " }, title_style),
+                Span::styled(
+                    ui::truncate(&artifact.title, usize::from(title_width)),
+                    title_style,
+                ),
+            ]),
         );
         ui::text(
             frame,
-            4,
-            y,
-            title_width,
-            Line::styled(
-                ui::truncate(&artifact.title, usize::from(title_width)),
-                title_style,
-            ),
-        );
-        ui::text(
-            frame,
-            area.width - 2 - kind_width,
+            area.width - 1 - kind_width,
             y,
             kind_width,
-            Line::styled(kind, color(colors, tone)),
+            Line::styled(kind, detail_style),
         );
         ui::text(
             frame,
-            4,
+            3,
             y + 1,
             width - 2,
             Line::styled(
                 ui::truncate(&artifact.detail, usize::from(width - 2)),
-                if active {
-                    color(colors, ui::SELECTED_DETAIL)
-                } else {
-                    quiet
-                },
+                detail_style,
             ),
         );
     }
     if targets.is_empty() {
-        line(
-            frame,
-            ARTIFACT_START,
-            Line::styled(
-                "No artifacts yet",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
+        frame.render_widget(
+            Paragraph::new("No artifacts in the last reply.")
+                .style(quiet)
+                .wrap(Wrap { trim: true }),
+            Rect::new(1, ARTIFACT_START, width, footer - ARTIFACT_START),
         );
-        let y = ARTIFACT_START + 2;
-        if footer > y {
-            frame.render_widget(
-                Paragraph::new("Files and links from the last reply appear here.")
-                    .style(quiet)
-                    .wrap(Wrap { trim: true }),
-                Rect::new(1, y, area.width - 2, footer - y),
-            );
+    }
+    let hint = if targets.is_empty() {
+        "Esc Close"
+    } else {
+        "Enter Open · Esc"
+    };
+    if status.is_empty() {
+        line(frame, footer, Line::styled(hint, quiet));
+        if targets.len() > count && !targets.is_empty() {
+            let position = format!("{}/{}", selected + 1, targets.len());
+            let length = position.len() as u16;
+            if usize::from(width) >= hint.len() + position.len() + 2 {
+                ui::text(
+                    frame,
+                    area.width - 1 - length,
+                    footer,
+                    length,
+                    Line::styled(position, quiet),
+                );
+            }
         }
-    }
-    rule(frame, footer, colors);
-    if !targets.is_empty() {
+    } else {
         line(
             frame,
-            footer + 1,
-            Line::styled("Enter Open", color(colors, ui::SELECTED_TEXT)),
-        );
-    }
-    line(frame, footer + 2, Line::styled("Esc Close", quiet));
-    if !status.is_empty() {
-        line(
-            frame,
-            footer + 1,
+            footer,
             Line::styled(
                 ui::truncate(status, usize::from(width)),
-                color(colors, Color::Rgb(239, 170, 161)),
-            ),
-        );
-    }
-    if targets.len() > count {
-        line(
-            frame,
-            footer + 3,
-            Line::styled(
-                format!("↑/↓ Select · {}/{}", selected + 1, targets.len()),
-                quiet,
+                color(colors, Color::LightRed),
             ),
         );
     }

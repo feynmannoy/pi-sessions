@@ -86,6 +86,32 @@ pub(crate) fn text(frame: &mut Frame, x: u16, y: u16, width: u16, text: impl Int
     }
 }
 
+pub(crate) enum Drawer {
+    Left,
+    Right,
+}
+
+impl Drawer {
+    pub(crate) fn draw(self, frame: &mut Frame, colors: bool) -> Rect {
+        let area = frame.area();
+        let border = match self {
+            Self::Left => Borders::RIGHT,
+            Self::Right => Borders::LEFT,
+        };
+        let block = Block::default()
+            .borders(border)
+            .border_style(color(colors, RULE));
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        inner
+    }
+}
+
+pub(crate) fn scroll_top(top: usize, selected: usize, visible: usize) -> usize {
+    top.min(selected)
+        .max((selected + 1).saturating_sub(visible.max(1)))
+}
+
 pub(crate) struct SessionRow<'a> {
     pub title: &'a str,
     pub cwd: &'a Path,
@@ -179,14 +205,18 @@ pub fn draw(frame: &mut Frame, app: &mut App, windows: &HashMap<Model, u64>) {
         text(frame, 0, 0, width, "Terminal too small.");
         return;
     }
-    let divider = if sidebar { width } else { sidebar_width(width) };
+    let divider = if sidebar {
+        Drawer::Left.draw(frame, app.colors).width
+    } else {
+        sidebar_width(width)
+    };
     let right = divider + 3;
     let right_width = width.saturating_sub(right + 2);
     let footer_top = height
-        - if sidebar && app.dialog.is_some() {
-            6
-        } else {
-            3
+        - match (sidebar, app.dialog.is_some()) {
+            (true, true) => 6,
+            (true, false) => 1,
+            _ => 3,
         };
     let available = usize::from(footer_top - 2);
     let rule = color(app.colors, RULE);
@@ -198,16 +228,16 @@ pub fn draw(frame: &mut Frame, app: &mut App, windows: &HashMap<Model, u64>) {
         format!("Pi sessions [{}]", app.marked.len())
     };
     text(frame, 2, 0, divider - 3, Line::styled(title, label));
-    for y in [1, if sidebar { footer_top } else { height - 2 }] {
-        text(
-            frame,
-            0,
-            y,
-            width,
-            Line::styled("─".repeat(usize::from(width)), rule),
-        );
-    }
     if !sidebar {
+        for y in [1, height - 2] {
+            text(
+                frame,
+                0,
+                y,
+                width,
+                Line::styled("─".repeat(usize::from(width)), rule),
+            );
+        }
         for y in 2..height - 2 {
             text(frame, divider, y, 1, Line::styled("│", rule));
         }
@@ -332,7 +362,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, windows: &HashMap<Model, u64>) {
                 ),
             );
         }
-        draw_sidebar_footer(frame, app, width, footer_top);
+        draw_sidebar_footer(frame, app, divider, footer_top);
         return;
     }
     if let Some(cwd) = app
@@ -410,7 +440,7 @@ fn draw_sidebar_footer(frame: &mut Frame, app: &App, width: u16, top: u16) {
     };
     match (&app.dialog, app.opening) {
         (_, Some((label, spinner))) => {
-            let label = if label.width() + 2 > usize::from(room) {
+            let label = if label.width() + 8 > usize::from(room) {
                 if label.starts_with("Opening") {
                     "Opening…"
                 } else {
@@ -419,8 +449,7 @@ fn draw_sidebar_footer(frame: &mut Frame, app: &App, width: u16, top: u16) {
             } else {
                 label
             };
-            row(1, &format!("{spinner} {label}"), accent);
-            row(2, "Esc Cancel", quiet);
+            row(0, &format!("{spinner} {label} · Esc"), accent);
         }
         (Some(Dialog::Rename(name)), _) => {
             row(1, "Rename session", accent);
@@ -457,25 +486,20 @@ fn draw_sidebar_footer(frame: &mut Frame, app: &App, width: u16, top: u16) {
             draw_field(frame, 2, top + 3, room, "", directory);
         }
         (None, None) => {
-            if app.status.is_empty() {
-                row(1, "j/k gg ^U/D Enter", quiet);
-                row(
-                    2,
-                    if room < 24 {
-                        "r/d Manage · Esc"
-                    } else {
-                        "r Rename · d Trash · Esc"
-                    },
-                    quiet,
-                );
-            } else {
-                frame.render_widget(
-                    Paragraph::new(app.status.as_str())
-                        .style(quiet)
-                        .wrap(Wrap { trim: true }),
-                    Rect::new(2, top + 1, room, 2),
-                );
-            }
+            let hint = match app.current_row() {
+                Some(Row::More) => "Enter Load · Esc",
+                Some(_) => "Enter Open · Esc",
+                None => "Esc Close",
+            };
+            row(
+                0,
+                if app.status.is_empty() {
+                    hint
+                } else {
+                    &app.status
+                },
+                quiet,
+            );
         }
     }
 }
