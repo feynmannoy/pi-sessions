@@ -2,7 +2,7 @@ use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     fs::{self, File},
-    io::{self, BufRead, BufReader, Seek, SeekFrom},
+    io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime},
 };
@@ -38,6 +38,17 @@ impl FileKey {
 
     pub fn today(&self) -> bool {
         self.modified.elapsed().unwrap_or_default() < DAY
+    }
+}
+
+pub(crate) fn age_heading(modified: SystemTime) -> &'static str {
+    let age = modified.elapsed().unwrap_or_default();
+    if age < DAY {
+        "Within 24h"
+    } else if age < RECENT {
+        "24–72h ago"
+    } else {
+        "Older than 72h"
     }
 }
 
@@ -213,7 +224,16 @@ fn title(text: &str) -> String {
 }
 
 pub fn metadata(file: FileKey) -> Option<Session> {
-    let mut reader = BufReader::new(File::open(&file.path).ok()?);
+    let reader = BufReader::new(File::open(&file.path).ok()?);
+    read_metadata(file, reader)
+}
+
+pub(crate) fn metadata_prefix(file: FileKey) -> Option<Session> {
+    let reader = BufReader::new(File::open(&file.path).ok()?.take(32 * 1024));
+    read_metadata(file, reader)
+}
+
+fn read_metadata(file: FileKey, mut reader: impl BufRead) -> Option<Session> {
     let mut line = Vec::new();
     reader.read_until(b'\n', &mut line).ok()?;
     let header = json(&line);

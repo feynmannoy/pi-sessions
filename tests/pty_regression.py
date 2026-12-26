@@ -34,6 +34,7 @@ exec sleep 60
         self.env.update(TERM='xterm-256color', TMUX_TMPDIR=directory, PIS_TEST_ROOT=directory,
                         PATH=f'{self.root}/bin:{os.environ["PATH"]}')
         self.clients = []
+        self.output = {}
 
     def __enter__(self):
         return self
@@ -62,6 +63,7 @@ exec sleep 60
                                 env=self.env)
         os.close(slave)
         self.clients.append((proc, master))
+        self.output[master] = bytearray()
         self.wait(lambda: proc.poll() is not None or len(self.tmux('list-clients', check=False).splitlines()) > attached)
         return proc, master
 
@@ -71,8 +73,10 @@ exec sleep 60
             for _, fd in self.clients:
                 while select.select([fd], [], [], 0)[0]:
                     try:
-                        if not os.read(fd, 65536):
+                        data = os.read(fd, 65536)
+                        if not data:
                             break
+                        self.output[fd].extend(data)
                     except OSError as err:
                         if err.errno != errno.EIO:
                             raise
@@ -81,7 +85,8 @@ exec sleep 60
             if result:
                 return result
             time.sleep(.02)
-        raise AssertionError(f'condition timed out; screen:\n{self.screen()}')
+        recent = [bytes(output[-1400:]) for output in self.output.values()]
+        raise AssertionError(f'condition timed out; screen:\n{self.screen()}\nterminal tail: {recent!r}')
 
     def screen(self):
         return self.tmux('capture-pane', '-p', '-t', 'pis:', check=False)
@@ -157,6 +162,96 @@ class Regression(unittest.TestCase):
             rig.see('first preview message')
             rig.append(path, 'b', 'a', 'second preview must appear without moving')
             rig.see('second preview must appear without moving')
+
+    def test_popups_hop_artifacts_and_yazi_preserve_the_pi_pane(self):
+        with Rig(self.directory.name) as rig:
+            (rig.root / 'ready').touch()
+            path = rig.session('homepage work')
+            with path.open('a') as file:
+                file.write(json.dumps({'type': 'message', 'id': 'reply', 'parentId': 'a',
+                                       'message': {'role': 'assistant', 'stopReason': 'stop',
+                                                   'content': '[Preview](http://localhost:5173)'}}) + '\n')
+            yazi = rig.root / 'bin/yazi'
+            yazi.write_text('#!/bin/sh\nstty -icanon -echo\nprintf "YAZI fixture %s\\n" "$(stty size)"\npwd > "$PIS_TEST_ROOT/yazi-cwd"\ndd bs=1 count=1 of=/dev/null 2>/dev/null\n')
+            yazi.chmod(0o755)
+            opener = rig.root / 'bin/open'
+            opener.write_text('#!/bin/sh\nprintf "%s\\n" "$1" > "$PIS_TEST_ROOT/opened"\n')
+            opener.chmod(0o755)
+            client, fd = rig.start()
+            rig.see('homepage work')
+            rig.send('Enter')
+            rig.see('PI fixture ready')
+            pane = rig.tmux('display-message', '-p', '-t', 'pis:', '#{pane_id}').strip()
+            rig.tmux('set-option', '-w', '-t', pane, '@pis-file', str(path))
+
+            os.write(fd, b'\x1bo')
+            rig.wait(lambda: b'http://localhost:5173' in rig.output[fd])
+            self.assertFalse((rig.root / 'opened').exists())
+            redraws = rig.output[fd].count(b'PI fixture ready')
+            os.write(fd, b'\r')
+            rig.wait(lambda: rig.output[fd].count(b'PI fixture ready') > redraws)
+            rig.wait(lambda: (rig.root / 'opened').exists())
+            self.assertEqual((rig.root / 'opened').read_text().strip(), 'http://localhost:5173')
+
+            (rig.root / 'opened').unlink()
+            shown = rig.output[fd].count(b'http://localhost:5173')
+            os.write(fd, b'\x1bo')
+            rig.wait(lambda: rig.output[fd].count(b'http://localhost:5173') > shown)
+            redraws = rig.output[fd].count(b'PI fixture ready')
+            # SGR mouse click at the first item in the right popup.
+            os.write(fd, b'\x1b[<0;80;4M\x1b[<0;80;4m' * 2)
+            rig.wait(lambda: (rig.root / 'opened').exists())
+            self.assertEqual((rig.root / 'opened').read_text().strip(), 'http://localhost:5173')
+            rig.wait(lambda: rig.output[fd].count(b'PI fixture ready') > redraws)
+
+            os.write(fd, b'\x1br')
+            rig.wait(lambda: b'YAZI fixture 29 124' in rig.output[fd])
+            self.assertEqual(pathlib.Path((rig.root / 'yazi-cwd').read_text().strip()).resolve(),
+                             (rig.root / 'a').resolve())
+            redraws = rig.output[fd].count(b'PI fixture ready')
+            os.write(fd, b'q')
+            rig.wait(lambda: rig.output[fd].count(b'PI fixture ready') > redraws)
+
+            os.write(fd, b'\x1bs')
+            rig.wait(lambda: b'q Exit pis' in rig.output[fd])
+            self.assertIn(b'Running', rig.output[fd])
+            self.assertIn(b'[a]', rig.output[fd])
+            os.write(fd, b'q')
+            rig.wait(lambda: client.poll() is not None)
+            self.assertEqual(rig.tmux('display-message', '-p', '-t', pane, '#{pane_id}').strip(), pane)
+
+    def test_hop_loads_archive_and_switches_back_without_restarting(self):
+        with Rig(self.directory.name) as rig:
+            (rig.root / 'ready').touch()
+            recent = rig.session('recent homepage')
+            old = recent.with_name('old.jsonl')
+            old.write_text(json.dumps({'type': 'session', 'cwd': str(rig.root / 'b')}) + '\n')
+            rig.append(old, 'old', None, 'archived documentation')
+            age = time.time() - 4 * 86400
+            os.utime(old, (age, age))
+            _, fd = rig.start()
+            rig.see('recent homepage')
+            rig.see('Load more')
+            rig.send('Enter')
+            rig.see('PI fixture ready')
+            first = rig.tmux('display-message', '-p', '-t', 'pis:', '#{window_id}').strip()
+            rig.tmux('set-option', '-w', '-t', first, '@pis-file', str(recent))
+
+            os.write(fd, b'\x1bs')
+            rig.wait(lambda: b'q Exit pis' in rig.output[fd])
+            self.assertNotIn(b'archived documentation', rig.output[fd])
+            os.write(fd, b'\x1b[C')
+            rig.wait(lambda: b'Older than 72h' in rig.output[fd])
+            os.write(fd, b's')
+            second = rig.wait(lambda: (found := rig.tmux('display-message', '-p', '-t', 'pis:', '#{window_id}').strip()) != first and found)
+            rig.tmux('set-option', '-w', '-t', second, '@pis-file', str(old))
+
+            opened = rig.output[fd].count(b'q Exit pis')
+            os.write(fd, b'\x1bs')
+            rig.wait(lambda: rig.output[fd].count(b'q Exit pis') > opened)
+            os.write(fd, b's')
+            rig.wait(lambda: rig.tmux('display-message', '-p', '-t', 'pis:', '#{window_id}').strip() == first)
+            self.assertEqual(len(rig.tmux('list-windows', '-t', 'pis').splitlines()), 3)
 
     def test_new_dialog_uses_reattach_directory(self):
         with Rig(self.directory.name) as rig:

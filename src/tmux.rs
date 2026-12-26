@@ -259,6 +259,7 @@ pub fn enter(root: &Path, explicit_root: bool) -> io::Result<()> {
     for key in ["C-q", "C-l"] {
         run(&["bind-key", "-n", key, "select-window", "-t", picker])?;
     }
+    bind_popups()?;
     run(&["select-window", "-t", picker])?;
     let mut attach = command();
     // Preserve Pi's frame boundaries when the client is itself a tmux pane.
@@ -275,10 +276,54 @@ pub fn enter(root: &Path, explicit_root: bool) -> io::Result<()> {
     Ok(())
 }
 
+fn bind_popups() -> io::Result<()> {
+    let exe = env::current_exe()?;
+    let exe = exe
+        .to_str()
+        .ok_or_else(|| io::Error::other("pis executable path is not UTF-8"))?;
+    let exe = format!("'{}'", exe.replace('\'', "'\\''").replace('#', "##"));
+    for (key, mode, title, width, height, x) in [
+        ("M-s", "hop", " Hop ", "45%", "90%", "0"),
+        ("M-o", "artifacts", " Artifacts ", "48%", "85%", "R"),
+        ("M-r", "yazi", " Yazi ", "90%", "90%", "C"),
+    ] {
+        // display-popup does not expand formats in its argv. run-shell does, with the
+        // keypress's pane and client as context; quote those before invoking tmux.
+        let job = format!(
+            "exec tmux -L pis display-popup -E -c #{{q:client_name}} -t #{{q:pane_id}} -d #{{q:pane_current_path}} -w '{width}' -h '{height}' -x {x} -y C -T '{title}' {exe} --pis-popup {mode} #{{q:pane_id}} #{{q:client_name}}"
+        );
+        run(&["bind-key", "-n", key, "run-shell", "-b", &job])?;
+    }
+    Ok(())
+}
+
 pub fn prepare_pi_window() -> io::Result<()> {
     let pane = env::var("TMUX_PANE").map_err(io::Error::other)?;
-    run(&["set-option", "-w", "-t", &pane, "remain-on-exit", "off"])?;
+    run(&[
+        "set-option",
+        "-w",
+        "-t",
+        &pane,
+        "remain-on-exit",
+        "off",
+        ";",
+        "set-option",
+        "-w",
+        "-t",
+        &pane,
+        "@pis-managed",
+        "1",
+    ])?;
     Ok(())
+}
+
+pub(crate) fn pane_path(pane: &str, format: &str) -> io::Result<PathBuf> {
+    raw(&["display-message", "-p", "-t", pane, format])
+        .map(|bytes| path_from_bytes(without_newline(&bytes)))
+}
+
+pub(crate) fn detach(client: &str) -> io::Result<()> {
+    run(&["detach-client", "-t", client]).map(|_| ())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -311,6 +356,71 @@ impl Manager {
         })
     }
 
+    pub(crate) fn for_popup(pane: &str) -> io::Result<Self> {
+        let session = run(&["display-message", "-p", "-t", pane, "#{session_id}"])?;
+        let picker = run(&["display-message", "-p", "-t", pane, "#{@pis-picker}"])?;
+        Ok(Self {
+            session: session.trim_end().into(),
+            picker: picker.trim_end().into(),
+        })
+    }
+
+    pub(crate) fn snapshot(&self) -> io::Result<tempfile::TempPath> {
+        let path = tempfile::NamedTempFile::new()?.into_temp_path();
+        checked(output(
+            command()
+                .args(["set-option", "-t", &self.session, "@pis-hop-cache"])
+                .arg(&path),
+        )?)?;
+        Ok(path)
+    }
+
+    fn windows(&self) -> io::Result<Vec<(PathBuf, ActiveWindow)>> {
+        let list = run(&[
+            "list-windows",
+            "-t",
+            &self.session,
+            "-F",
+            "#{window_id}\t#{@pis-entered}\t#{@pis-state}\t#{@pis-managed}\t#{@pis-file}",
+        ])?;
+        Ok(list
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.splitn(5, '\t');
+                let id = fields.next()?;
+                let entered = fields.next()?.parse().unwrap_or_default();
+                let state = match fields.next()? {
+                    "working" => WindowState::Working,
+                    "complete" => WindowState::Complete,
+                    _ => WindowState::Idle,
+                };
+                let managed = fields.next()?;
+                let path = fields.next()?;
+                (managed == "1" || !path.is_empty()).then(|| {
+                    (
+                        PathBuf::from(path),
+                        ActiveWindow {
+                            id: id.into(),
+                            entered,
+                            state,
+                        },
+                    )
+                })
+            })
+            .collect())
+    }
+
+    pub(crate) fn running(&self) -> io::Result<Vec<(PathBuf, ActiveWindow)>> {
+        let mut windows = self.windows()?;
+        windows.sort_unstable_by(|(a_path, a), (b_path, b)| {
+            b.entered
+                .cmp(&a.entered)
+                .then_with(|| a_path.cmp(b_path))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        Ok(windows)
+    }
+
     pub fn directory(&self) -> io::Result<PathBuf> {
         let cwd = raw(&[
             "display-message",
@@ -328,34 +438,10 @@ impl Manager {
     }
 
     pub fn active(&self) -> io::Result<HashMap<PathBuf, ActiveWindow>> {
-        let list = run(&[
-            "list-windows",
-            "-t",
-            &self.session,
-            "-F",
-            "#{window_id}\t#{@pis-entered}\t#{@pis-state}\t#{@pis-file}",
-        ])?;
-        Ok(list
-            .lines()
-            .filter_map(|line| {
-                let (id, rest) = line.split_once('\t')?;
-                let (entered, rest) = rest.split_once('\t')?;
-                let (state, file) = rest.split_once('\t')?;
-                (!file.is_empty()).then(|| {
-                    (
-                        PathBuf::from(file),
-                        ActiveWindow {
-                            id: id.to_owned(),
-                            entered: entered.parse().unwrap_or_default(),
-                            state: match state {
-                                "working" => WindowState::Working,
-                                "complete" => WindowState::Complete,
-                                _ => WindowState::Idle,
-                            },
-                        },
-                    )
-                })
-            })
+        Ok(self
+            .windows()?
+            .into_iter()
+            .filter(|(path, _)| !path.as_os_str().is_empty())
             .collect())
     }
 
@@ -386,12 +472,12 @@ impl Manager {
         cwd: Option<&Path>,
         resume: bool,
         mut on_wait: impl FnMut(Option<usize>) -> io::Result<bool>,
-    ) -> io::Result<()> {
+    ) -> io::Result<String> {
         if resume
             && let Some(session) = session
             && let Some(window) = self.active()?.get(&session.file.path)
         {
-            return self.visit(&window.id);
+            return Ok(window.id.clone());
         }
 
         let report = tempfile::NamedTempFile::new()?;
@@ -473,10 +559,10 @@ impl Manager {
             }
             thread::sleep(Duration::from_millis(35));
         }
-        self.visit(window)
+        Ok(window.to_owned())
     }
 
-    pub fn visit(&self, window: &str) -> io::Result<()> {
+    pub(crate) fn switch(&self, window: &str) -> io::Result<()> {
         let entered = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -495,6 +581,11 @@ impl Manager {
             "#{==:#{@pis-state},complete}",
             &format!("set-option -wu -t {window} @pis-state"),
         ])?;
+        Ok(())
+    }
+
+    pub fn visit(&self, window: &str) -> io::Result<()> {
+        self.switch(window)?;
         // tmux retains the picker screen for the return trip. Refresh its index on return.
         loop {
             let selected = run(&["display-message", "-p", "-t", &self.session, "#{window_id}"])?;

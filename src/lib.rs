@@ -1,4 +1,6 @@
+mod artifacts;
 mod ops;
+mod popup;
 mod session;
 mod tmux;
 mod ui;
@@ -183,13 +185,7 @@ impl App {
             if self.active.contains_key(&session.file.path) {
                 continue;
             }
-            let heading = if session.file.today() {
-                "Within 24h"
-            } else if session.file.recent() {
-                "24–72h ago"
-            } else {
-                "Older than 72h"
-            };
+            let heading = session::age_heading(session.file.modified);
             if group != heading {
                 if !self.rows.is_empty() {
                     self.rows.push(Row::Blank);
@@ -773,6 +769,9 @@ pub fn run_cli(program: &str) -> std::process::ExitCode {
 
 fn run(program: &str) -> io::Result<()> {
     let mut args = std::env::args_os().skip(1).peekable();
+    if args.next_if(|arg| arg == "--pis-popup").is_some() {
+        return popup::run(args.map(|arg| arg.to_string_lossy().into_owned()));
+    }
     if args.next_if(|arg| arg == "--pis-picker").is_some() {
         let root = args
             .next()
@@ -858,6 +857,7 @@ fn browse(terminal: &mut DefaultTerminal, root: PathBuf, manager: tmux::Manager)
         let _ = send_catalogue.send(ops::model_windows());
     });
     let mut windows = HashMap::new();
+    let snapshot = manager.snapshot().ok();
     let mut restore = None;
     let mut revealed = HashSet::new();
     let mut marked = HashSet::new();
@@ -900,6 +900,9 @@ fn browse(terminal: &mut DefaultTerminal, root: PathBuf, manager: tmux::Manager)
         app.rebuild_rows();
         let action = app.run(terminal, &catalogue, &mut windows, &pi, &manager)?;
         restore = app.selected_path();
+        if let Some(path) = &snapshot {
+            let _ = popup::save_snapshot(path, &app.sessions, app.remaining);
+        }
         let result = match action {
             Action::Quit => {
                 discovery = DiscoveryCache::default();
@@ -924,7 +927,7 @@ fn browse(terminal: &mut DefaultTerminal, root: PathBuf, manager: tmux::Manager)
                         terminal.draw(|frame| ui::draw(frame, &mut app, &windows))?;
                     }
                     Ok(false)
-                })
+                }).and_then(|window| manager.visit(&window))
             }
         };
         status = result
