@@ -96,7 +96,7 @@ pub(crate) struct SessionRow<'a> {
 }
 
 impl SessionRow<'_> {
-    pub fn title(&self, frame: &mut Frame, area: Rect, colors: bool, key: Option<char>) {
+    pub fn title(&self, frame: &mut Frame, area: Rect, colors: bool) {
         if self.selected && colors {
             frame
                 .buffer_mut()
@@ -116,27 +116,12 @@ impl SessionRow<'_> {
         if let Some(state) = self.state {
             spans.push(window_state(colors, state, self.spinner));
         }
-        let room = area.width.saturating_sub(if key.is_some() { 3 } else { 0 });
         let prefix: usize = spans.iter().map(Span::width).sum();
         spans.push(Span::styled(
-            truncate(self.title, usize::from(room).saturating_sub(prefix)),
+            truncate(self.title, usize::from(area.width).saturating_sub(prefix)),
             style,
         ));
-        text(frame, area.x, area.y, room, Line::from(spans));
-        if let Some(key) = key
-            && area.width >= 4
-        {
-            text(
-                frame,
-                area.right() - 2,
-                area.y,
-                1,
-                Line::styled(
-                    key.to_string(),
-                    color(colors, AMBER).add_modifier(Modifier::BOLD),
-                ),
-            );
-        }
+        text(frame, area.x, area.y, area.width, Line::from(spans));
     }
 
     pub fn detail(&self, frame: &mut Frame, area: Rect, colors: bool, stamp: &str) {
@@ -289,7 +274,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, windows: &HashMap<Model, u64>) {
                 if detail {
                     row.detail(frame, area, app.colors, "");
                 } else {
-                    row.title(frame, area, app.colors, None);
+                    row.title(frame, area, app.colors);
                 }
             }
             Row::Session(index, detail) => {
@@ -315,7 +300,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, windows: &HashMap<Model, u64>) {
                         .to_string();
                     row.detail(frame, area, app.colors, &time);
                 } else {
-                    row.title(frame, area, app.colors, None);
+                    row.title(frame, area, app.colors);
                 }
             }
         }
@@ -1027,31 +1012,31 @@ mod tests {
     use ratatui::{Terminal, backend::TestBackend};
 
     #[test]
-    fn hop_key_uses_shared_amber_without_reverse_and_survives_truncated_title() {
+    fn session_row_highlight_survives_truncated_title() {
         assert_eq!(sidebar_width(120), 30);
         assert_eq!(sidebar_width(68), 22);
         let mut terminal = Terminal::new(TestBackend::new(24, 2)).unwrap();
         terminal
             .draw(|frame| {
                 let row = SessionRow {
-                    title: "一个很长的会话标题，不 应覆盖快捷键",
+                    title: "一个很长的会话标题，应当省略超出宽度的文字",
                     cwd: Path::new("/tmp/studio"),
                     selected: true,
                     marked: false,
                     state: Some(WindowState::Complete),
                     spinner: '◐',
                 };
-                row.title(frame, Rect::new(1, 0, 22, 1), true, Some('a'));
+                row.title(frame, Rect::new(1, 0, 22, 1), true);
                 row.detail(frame, Rect::new(1, 1, 22, 1), true, "");
             })
             .unwrap();
         let buffer = terminal.backend().buffer();
-        let key = &buffer[(21, 0)];
-        assert_eq!(key.symbol(), "a");
-        assert_eq!(key.fg, AMBER);
-        assert_eq!(key.bg, SELECTED_BG);
-        assert!(!key.modifier.contains(Modifier::REVERSED));
-        assert!((0..21).any(|x| buffer[(x, 0)].symbol() == "…"));
+        let indicator = &buffer[(1, 0)];
+        assert_eq!(indicator.symbol(), ">");
+        assert_eq!(indicator.fg, SELECTED_TEXT);
+        assert_eq!(indicator.bg, SELECTED_BG);
+        assert!(!indicator.modifier.contains(Modifier::REVERSED));
+        assert!((1..23).any(|x| buffer[(x, 0)].symbol() == "…"));
         assert_eq!(buffer[(4, 1)].symbol(), "•");
     }
 

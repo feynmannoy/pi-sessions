@@ -30,8 +30,6 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-const KEYS: &[u8] = b"asdfghjklwertyuiopzxcvbnm"; // q is always reserved for exiting pis.
-
 #[derive(Default, Deserialize, Serialize)]
 struct Snapshot {
     sessions: Vec<Saved>,
@@ -99,20 +97,46 @@ pub(crate) fn run(mut args: impl Iterator<Item = String>) -> io::Result<()> {
     let pane = args
         .next()
         .ok_or_else(|| io::Error::other("missing popup pane"))?;
-    let client = args
-        .next()
-        .ok_or_else(|| io::Error::other("missing popup client"))?;
     if mode == "yazi" {
-        let error = Command::new("yazi").exec();
-        return with_terminal(|terminal| {
-            notice(terminal, &format!("Could not start Yazi: {error}"))
-        });
+        return yazi();
     }
     with_terminal(|terminal| match mode.as_str() {
-        "hop" => hop(terminal, &pane, &client),
-        "artifacts" => artifact_list(terminal, &pane, &client),
+        "hop" => hop(terminal, &pane),
+        "artifacts" => artifact_list(terminal, &pane),
         _ => Err(io::Error::other("unknown popup")),
     })
+}
+
+fn yazi() -> io::Result<()> {
+    // Like yazi.nvim, give Yazi a terminal emulator to answer its probes.
+    // A bare tmux popup can drop the second probe, delaying quit by five seconds.
+    let _ = Command::new("nvim")
+        .args([
+            "-u",
+            "NONE",
+            "-i",
+            "NONE",
+            "-n",
+            "-c",
+            "set termguicolors laststatus=0 noshowmode noruler cmdheight=0 ttimeout ttimeoutlen=20",
+            "-c",
+            r#"lua if vim.fn.executable('yazi') == 0 then
+                vim.api.nvim_err_writeln('Could not start Yazi: yazi is not in PATH')
+                return
+            end
+            local opts = {on_exit = function() vim.cmd('qa!') end}
+            if vim.fn.has('nvim-0.11') == 1 then
+                opts.term = true
+                vim.fn.jobstart({'yazi'}, opts)
+            else
+                vim.fn.termopen({'yazi'}, opts)
+            end
+            vim.keymap.set('t', '<Esc>', '<Esc>', {buffer = 0, nowait = true})
+            vim.cmd.startinsert()"#,
+        ])
+        .exec();
+    let error = Command::new("yazi").exec();
+    with_terminal(|terminal| notice(terminal, &format!("Could not start Yazi: {error}")))
 }
 
 fn with_terminal(run: impl FnOnce(&mut DefaultTerminal) -> io::Result<()>) -> io::Result<()> {
@@ -150,12 +174,12 @@ fn key(event: Event) -> Option<KeyEvent> {
     }
 }
 
-fn alt(key: KeyEvent, ch: char) -> bool {
-    key.code == KeyCode::Char(ch) && key.modifiers == KeyModifiers::ALT
+fn ctrl(key: KeyEvent, ch: char) -> bool {
+    key.code == KeyCode::Char(ch) && key.modifiers == KeyModifiers::CONTROL
 }
 
 fn close(key: KeyEvent, shortcut: char) -> bool {
-    key.code == KeyCode::Esc || alt(key, shortcut)
+    key.code == KeyCode::Esc || ctrl(key, shortcut)
 }
 
 fn rule(frame: &mut Frame, y: u16, colors: bool) {
@@ -184,7 +208,7 @@ enum Destination {
     Saved(Session),
 }
 
-fn hop(terminal: &mut DefaultTerminal, pane: &str, client: &str) -> io::Result<()> {
+fn hop(terminal: &mut DefaultTerminal, pane: &str) -> io::Result<()> {
     let manager = Manager::for_popup(pane)?;
     let origin = tmux::pane_path(pane, "#{window_id}")?;
     let origin = origin.to_string_lossy();
@@ -216,7 +240,14 @@ fn hop(terminal: &mut DefaultTerminal, pane: &str, client: &str) -> io::Result<(
         .collect();
     let mut index: Option<Index> = None;
     let mut rows = hop_rows(&snapshot, &running, &titles);
-    let mut page = 0usize;
+    let mut selected = rows
+        .iter()
+        .position(
+            |row| matches!(&row.target, Destination::Running(window) if window == origin.as_ref()),
+        )
+        .unwrap_or(0);
+    let mut top = 0;
+    let mut pending_g = false;
     let mut status = String::new();
     loop {
         if load && index.is_none() {
@@ -275,39 +306,86 @@ fn hop(terminal: &mut DefaultTerminal, pane: &str, client: &str) -> io::Result<(
                 rows = hop_rows(&snapshot, &running, &titles);
             }
         }
-        let count = usize::from(terminal.size()?.height.saturating_sub(9) / 2).clamp(1, KEYS.len());
-        let last = rows.len().saturating_sub(1) / count;
-        page = page.min(last);
-        let visible = &rows[(page * count).min(rows.len())..((page + 1) * count).min(rows.len())];
+        let more = snapshot.remaining || want_older;
+        let total = rows.len() + usize::from(more);
+        let last = total.saturating_sub(1);
+        selected = selected.min(last);
+        top = top.min(selected);
+        let height = terminal.size()?.height;
+        let footer = height.saturating_sub(4);
+        let space = footer.saturating_sub(2);
+        let half = (usize::from(space) / 4).max(1);
+        while top < selected && hop_end(&rows, more, top, space) <= selected {
+            top += 1;
+        }
+        let end = hop_end(&rows, more, top, space);
         terminal.draw(|frame| {
-            line(frame, 0, Line::styled("Pi sessions", Style::default().add_modifier(Modifier::BOLD)));
+            line(
+                frame,
+                0,
+                Line::styled("Pi sessions", Style::default().add_modifier(Modifier::BOLD)),
+            );
             rule(frame, 1, colors);
             let mut y = 2;
             let mut group = "";
-            let footer = frame.area().height.saturating_sub(3);
             let width = frame.area().width.saturating_sub(2);
-            for (i, row) in visible.iter().enumerate() {
+            for (i, row) in rows.iter().enumerate().take(end).skip(top) {
                 if group != row.group {
                     group = row.group;
-                    let tone = if group == "Running" { ui::MINT_TEXT } else { ui::MUTED };
-                    line(frame, y, Line::styled(group, color(colors, tone).add_modifier(Modifier::BOLD)));
+                    let tone = if group == "Running" {
+                        ui::MINT_TEXT
+                    } else {
+                        ui::MUTED
+                    };
+                    line(
+                        frame,
+                        y,
+                        Line::styled(group, color(colors, tone).add_modifier(Modifier::BOLD)),
+                    );
                     y += 1;
                 }
-                if width < 6 || y + 1 >= footer { break; }
-                let is_current = matches!(&row.target, Destination::Running(window) if window == origin.as_ref());
-                let entry = SessionRow { title: &row.title, cwd: &row.cwd, state: row.state, selected: is_current, marked: false, spinner: '◐' };
-                entry.title(frame, Rect::new(1, y, width, 1), colors, Some(KEYS[i] as char));
+                let entry = SessionRow {
+                    title: &row.title,
+                    cwd: &row.cwd,
+                    state: row.state,
+                    selected: i == selected,
+                    marked: false,
+                    spinner: '◐',
+                };
+                entry.title(frame, Rect::new(1, y, width, 1), colors);
                 entry.detail(frame, Rect::new(1, y + 1, width, 1), colors, "");
                 y += 2;
             }
-            if load { line(frame, footer, "Loading history…"); }
-            else if !status.is_empty() { line(frame, footer, status.clone()); }
-            else if snapshot.remaining && page == last { line(frame, footer, "→ Load more"); }
-            else if last > 0 { line(frame, footer, format!("←/→ Page {}/{}", page + 1, last + 1)); }
-            else if visible.is_empty() { line(frame, 2, "No saved sessions."); }
+            if end > rows.len() {
+                let label = if load { "Loading more…" } else { "Load more" };
+                let (prefix, style) = if selected == rows.len() {
+                    (
+                        "> ",
+                        color(colors, ui::SELECTED_TEXT).add_modifier(Modifier::BOLD),
+                    )
+                } else {
+                    ("  ", color(colors, ui::AMBER))
+                };
+                line(frame, y, Line::styled(format!("{prefix}{label}"), style));
+            } else if total == 0 && !load {
+                line(frame, 2, "No saved sessions.");
+            }
+            if load && !want_older {
+                line(frame, footer, "Loading history…");
+            } else if !status.is_empty() {
+                line(frame, footer, status.clone());
+            }
             rule(frame, footer + 1, colors);
-            let help = if width < 26 { " Exit · Esc" } else { " Exit · Esc Close" };
-            line(frame, footer + 2, Line::from(vec![Span::styled("q/Alt+Q", color(colors, ui::AMBER)), Span::styled(help, color(colors, ui::MUTED))]));
+            line(
+                frame,
+                footer + 2,
+                Line::styled("j/k gg ^U/D Enter", color(colors, ui::MUTED)),
+            );
+            line(
+                frame,
+                footer + 3,
+                Line::styled("Esc Close · ^Q End Pi", color(colors, ui::MUTED)),
+            );
         })?;
         if load && !event::poll(Duration::from_millis(25))? {
             continue;
@@ -315,33 +393,45 @@ fn hop(terminal: &mut DefaultTerminal, pane: &str, client: &str) -> io::Result<(
         let Some(input) = key(event::read()?) else {
             continue;
         };
-        if close(input, 's') {
+        if close(input, 's') || input.code == KeyCode::Char('q') && input.modifiers.is_empty() {
             return Ok(());
         }
-        if alt(input, 'q') {
-            return tmux::detach(client);
+        if ctrl(input, 'q') {
+            return tmux::close_pi(pane);
         }
-        if input.modifiers != KeyModifiers::NONE {
-            continue;
+        if input.code != KeyCode::Char('g') || input.modifiers != KeyModifiers::NONE {
+            pending_g = false;
         }
-        match input.code {
-            KeyCode::Char('q') => return tmux::detach(client),
-            KeyCode::Left | KeyCode::PageUp => page = page.saturating_sub(1),
-            KeyCode::Right | KeyCode::PageDown if page < last => page += 1,
-            KeyCode::Right | KeyCode::PageDown if snapshot.remaining && !load => {
+        status.clear();
+        match (input.code, input.modifiers) {
+            (KeyCode::Char('u'), KeyModifiers::CONTROL) => selected = selected.saturating_sub(half),
+            (KeyCode::Char('d'), KeyModifiers::CONTROL) => selected = (selected + half).min(last),
+            (KeyCode::Char('k') | KeyCode::Up, KeyModifiers::NONE) => {
+                selected = selected.saturating_sub(1)
+            }
+            (KeyCode::Char('j') | KeyCode::Down, KeyModifiers::NONE) => {
+                selected = (selected + 1).min(last)
+            }
+            (KeyCode::Char('g'), KeyModifiers::NONE) => {
+                if pending_g {
+                    selected = 0;
+                }
+                pending_g = !pending_g;
+            }
+            (KeyCode::Char('G'), KeyModifiers::SHIFT | KeyModifiers::NONE) => {
+                selected = rows.len().saturating_sub(1)
+            }
+            (KeyCode::Enter, KeyModifiers::NONE)
+                if selected == rows.len() && snapshot.remaining && !load =>
+            {
                 load = true;
                 want_older = true;
                 if let Some(worker) = &index {
                     let _ = worker.next.send(());
                 }
             }
-            KeyCode::Char(ch) if ch.is_ascii() => {
-                let Some(target) = KEYS
-                    .iter()
-                    .position(|&label| label == ch as u8)
-                    .and_then(|i| visible.get(i))
-                    .map(|row| row.target.clone())
-                else {
+            (KeyCode::Enter, KeyModifiers::NONE) => {
+                let Some(target) = rows.get(selected).map(|row| row.target.clone()) else {
                     continue;
                 };
                 let result = match target {
@@ -372,6 +462,21 @@ fn hop(terminal: &mut DefaultTerminal, pane: &str, client: &str) -> io::Result<(
             _ => {}
         }
     }
+}
+
+fn hop_end(rows: &[HopRow], more: bool, top: usize, mut space: u16) -> usize {
+    let mut group = "";
+    let mut end = top;
+    for row in rows.iter().skip(top) {
+        let height = 2 + u16::from(row.group != group);
+        if height > space {
+            return end;
+        }
+        space -= height;
+        group = row.group;
+        end += 1;
+    }
+    end + usize::from(more && space > 0)
 }
 
 fn hop_rows(
@@ -419,7 +524,7 @@ fn hop_rows(
     rows
 }
 
-fn artifact_list(terminal: &mut DefaultTerminal, pane: &str, client: &str) -> io::Result<()> {
+fn artifact_list(terminal: &mut DefaultTerminal, pane: &str) -> io::Result<()> {
     let path = tmux::pane_path(pane, "#{@pis-file}")?;
     let mut status = String::new();
     let targets = if path.as_os_str().is_empty() {
@@ -431,7 +536,7 @@ fn artifact_list(terminal: &mut DefaultTerminal, pane: &str, client: &str) -> io
         })
     };
     execute!(io::stdout(), EnableMouseCapture)?;
-    let result = artifact_events(terminal, &targets, status, client);
+    let result = artifact_events(terminal, &targets, status, pane);
     let _ = execute!(io::stdout(), DisableMouseCapture);
     result
 }
@@ -443,7 +548,7 @@ fn artifact_events(
     terminal: &mut DefaultTerminal,
     targets: &[Artifact],
     mut status: String,
-    client: &str,
+    pane: &str,
 ) -> io::Result<()> {
     let colors = std::env::var_os("NO_COLOR").is_none();
     let mut selected = 0usize;
@@ -474,13 +579,17 @@ fn artifact_events(
             }
             input => {
                 let Some(input) = key(input) else { continue };
-                if alt(input, 'q') {
-                    return tmux::detach(client);
+                if ctrl(input, 'q') {
+                    return tmux::close_pi(pane);
                 }
-                if close(input, 'o') || input.code == KeyCode::Char('q') {
+                if close(input, 'o') {
                     return Ok(());
                 }
+                if !input.modifiers.is_empty() {
+                    continue;
+                }
                 match input.code {
+                    KeyCode::Char('q') => return Ok(()),
                     KeyCode::Up | KeyCode::Char('k') => {
                         selected = selected.saturating_sub(1);
                         false
@@ -608,7 +717,7 @@ fn draw_artifacts(
         footer + 1,
         Line::from(vec![
             Span::styled("Enter", color(colors, ui::AMBER)),
-            Span::styled(" / double-click Open · Esc Close", quiet),
+            Span::styled(" Open · Esc Close", quiet),
         ]),
     );
     if status.is_empty() {

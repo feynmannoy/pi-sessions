@@ -279,10 +279,30 @@ pub fn enter(root: &Path, explicit_root: bool) -> io::Result<()> {
     run(&["set-option", "-gq", "extended-keys-format", "csi-u"])?;
     run(&["set-option", "-t", session, "status", "off"])?;
     run(&["set-option", "-t", session, "prefix", "None"])?;
-    run(&["unbind-key", "-q", "-n", "C-q"])?;
-    run(&["unbind-key", "-q", "-n", "M-r"])?;
+    for key in ["M-q", "M-r", "M-s", "M-o", "M-e"] {
+        run(&["unbind-key", "-q", "-n", key])?;
+    }
     run(&["bind-key", "-n", "C-l", "select-window", "-t", picker])?;
-    run(&["bind-key", "-n", "M-q", "detach-client"])?;
+    run(&[
+        "bind-key",
+        "-n",
+        "C-q",
+        "if-shell",
+        "-F",
+        "#{==:#{@pis-managed},1}",
+        &format!("kill-window ; select-window -t {picker}"),
+    ])?;
+    // Popup jobs run on a persistent server; refresh Yazi's config lookup on attach.
+    for key in ["YAZI_CONFIG_HOME", "XDG_CONFIG_HOME", "COLORTERM"] {
+        let mut update = command();
+        update.arg("set-environment");
+        if let Some(value) = env::var_os(key) {
+            update.args(["-t", session, key]).arg(value);
+        } else {
+            update.args(["-r", "-t", session, key]);
+        }
+        checked(output(&mut update)?)?;
+    }
     bind_popups()?;
     run(&["select-window", "-t", picker])?;
     if let Some(old) = obsolete_picker {
@@ -311,32 +331,28 @@ fn bind_popups() -> io::Result<()> {
     let exe = format!("'{}'", exe.replace('\'', "'\\''").replace('#', "##"));
     let min = crate::ui::MIN_LIST_WIDTH;
     let fraction = crate::ui::LIST_WIDTH_DIVISOR;
-    let hop_width = format!(
+    let side_width = format!(
         "w=#{{client_width}}; n=$((w / {fraction})); [ \"$n\" -ge {min} ] || n={min}; [ \"$n\" -le \"$w\" ] || n=$w; "
     );
-    for (key, mode, title, width, height, x, border) in [
-        ("M-s", "hop", " Hop ", "\"$n\"", "90%", "0", "5c6773"),
-        (
-            "M-o",
-            "artifacts",
-            " Artifacts ",
-            "'48%'",
-            "85%",
-            "R",
-            "ecc783",
-        ),
-        ("M-e", "yazi", " Yazi ", "'90%'", "90%", "C", "d8a657"),
+    for (key, mode, title, x, border) in [
+        ("C-s", "hop", " Sessions ", "0", Some("5c6773")),
+        ("C-o", "artifacts", " Artifacts ", "R", Some("ecc783")),
+        ("C-e", "yazi", " Yazi ", "C", None),
     ] {
         // display-popup does not expand formats in its argv. run-shell does, with the
         // keypress's pane and client as context; quote those before invoking tmux.
-        let setup = if mode == "hop" { &hop_width } else { "" };
-        let style = if env::var_os("NO_COLOR").is_none() {
-            format!("-S 'fg=##{border}' ")
+        let (setup, width) = if mode == "yazi" {
+            ("", "90%")
         } else {
-            String::new()
+            (side_width.as_str(), "\"$n\"")
+        };
+        let style = match border {
+            Some(border) if env::var_os("NO_COLOR").is_none() => format!("-S 'fg=##{border}' "),
+            None => "-b rounded ".into(),
+            _ => String::new(),
         };
         let job = format!(
-            "{setup}exec tmux -L pis display-popup -E -c #{{q:client_name}} -t #{{q:pane_id}} -d #{{q:pane_current_path}} -w {width} -h '{height}' -x {x} -y C {style}-T '{title}' {exe} --pis-popup {mode} #{{q:pane_id}} #{{q:client_name}}"
+            "{setup}exec tmux -L pis display-popup -E -c #{{q:client_name}} -t #{{q:pane_id}} -d #{{q:pane_current_path}} -w {width} -h 90% -x {x} -y C {style}-T '{title}' {exe} --pis-popup {mode} #{{q:pane_id}}"
         );
         run(&["bind-key", "-n", key, "run-shell", "-b", &job])?;
     }
@@ -368,8 +384,21 @@ pub(crate) fn pane_path(pane: &str, format: &str) -> io::Result<PathBuf> {
         .map(|bytes| path_from_bytes(without_newline(&bytes)))
 }
 
-pub(crate) fn detach(client: &str) -> io::Result<()> {
-    run(&["detach-client", "-t", client]).map(|_| ())
+pub(crate) fn close_pi(pane: &str) -> io::Result<()> {
+    let window = run(&[
+        "display-message",
+        "-p",
+        "-t",
+        pane,
+        "#{?#{==:#{@pis-managed},1},#{window_id},}",
+    ])?;
+    let window = window.trim_end();
+    if !window.is_empty() {
+        let manager = Manager::for_popup(pane)?;
+        run(&["select-window", "-t", &manager.picker])?;
+        manager.close(window)?;
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
