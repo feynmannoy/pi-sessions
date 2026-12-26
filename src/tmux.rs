@@ -279,7 +279,8 @@ pub fn enter(root: &Path, explicit_root: bool) -> io::Result<()> {
     run(&["set-option", "-gq", "extended-keys-format", "csi-u"])?;
     run(&["set-option", "-t", session, "status", "off"])?;
     run(&["set-option", "-t", session, "prefix", "None"])?;
-    for key in ["M-q", "M-r", "M-s", "M-o", "M-e"] {
+    // Also clear the old Yazi shortcut on a persistent server.
+    for key in ["M-q", "M-r", "M-s", "M-o", "M-e", "C-e"] {
         run(&["unbind-key", "-q", "-n", key])?;
     }
     run(&["bind-key", "-n", "C-l", "select-window", "-t", picker])?;
@@ -292,17 +293,6 @@ pub fn enter(root: &Path, explicit_root: bool) -> io::Result<()> {
         "#{==:#{@pis-managed},1}",
         &format!("kill-window ; select-window -t {picker}"),
     ])?;
-    // Popup jobs run on a persistent server; refresh Yazi's config lookup on attach.
-    for key in ["YAZI_CONFIG_HOME", "XDG_CONFIG_HOME", "COLORTERM"] {
-        let mut update = command();
-        update.arg("set-environment");
-        if let Some(value) = env::var_os(key) {
-            update.args(["-t", session, key]).arg(value);
-        } else {
-            update.args(["-r", "-t", session, key]);
-        }
-        checked(output(&mut update)?)?;
-    }
     bind_popups()?;
     run(&["select-window", "-t", picker])?;
     if let Some(old) = obsolete_picker {
@@ -335,24 +325,18 @@ fn bind_popups() -> io::Result<()> {
         "w=#{{client_width}}; n=$((w / {fraction})); [ \"$n\" -ge {min} ] || n={min}; [ \"$n\" -le \"$w\" ] || n=$w; "
     );
     for (key, mode, title, x, border) in [
-        ("C-s", "hop", " Sessions ", "0", Some("5c6773")),
-        ("C-o", "artifacts", " Artifacts ", "R", Some("ecc783")),
-        ("C-e", "yazi", " Yazi ", "C", None),
+        ("C-s", "hop", " Sessions ", "0", "5c6773"),
+        ("C-o", "artifacts", " Artifacts ", "R", "ecc783"),
     ] {
         // display-popup does not expand formats in its argv. run-shell does, with the
         // keypress's pane and client as context; quote those before invoking tmux.
-        let (setup, width) = if mode == "yazi" {
-            ("", "90%")
+        let style = if env::var_os("NO_COLOR").is_none() {
+            format!("-S 'fg=##{border}' ")
         } else {
-            (side_width.as_str(), "\"$n\"")
-        };
-        let style = match border {
-            Some(border) if env::var_os("NO_COLOR").is_none() => format!("-S 'fg=##{border}' "),
-            None => "-b rounded ".into(),
-            _ => String::new(),
+            String::new()
         };
         let job = format!(
-            "{setup}exec tmux -L pis display-popup -E -c #{{q:client_name}} -t #{{q:pane_id}} -d #{{q:pane_current_path}} -w {width} -h 90% -x {x} -y C {style}-T '{title}' {exe} --pis-popup {mode} #{{q:pane_id}}"
+            "{side_width}exec tmux -L pis display-popup -E -c #{{q:client_name}} -t #{{q:pane_id}} -d #{{q:pane_current_path}} -w \"$n\" -h 90% -x {x} -y C {style}-T '{title}' {exe} --pis-popup {mode} #{{q:pane_id}}"
         );
         run(&["bind-key", "-n", key, "run-shell", "-b", &job])?;
     }

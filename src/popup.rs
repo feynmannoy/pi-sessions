@@ -24,9 +24,7 @@ use std::{
     collections::{HashMap, HashSet},
     fs::File,
     io::{self, BufReader},
-    os::unix::process::CommandExt,
     path::{Path, PathBuf},
-    process::Command,
     time::{Duration, Instant, SystemTime},
 };
 
@@ -97,46 +95,11 @@ pub(crate) fn run(mut args: impl Iterator<Item = String>) -> io::Result<()> {
     let pane = args
         .next()
         .ok_or_else(|| io::Error::other("missing popup pane"))?;
-    if mode == "yazi" {
-        return yazi();
-    }
     with_terminal(|terminal| match mode.as_str() {
         "hop" => hop(terminal, &pane),
         "artifacts" => artifact_list(terminal, &pane),
         _ => Err(io::Error::other("unknown popup")),
     })
-}
-
-fn yazi() -> io::Result<()> {
-    // Like yazi.nvim, give Yazi a terminal emulator to answer its probes.
-    // A bare tmux popup can drop the second probe, delaying quit by five seconds.
-    let _ = Command::new("nvim")
-        .args([
-            "-u",
-            "NONE",
-            "-i",
-            "NONE",
-            "-n",
-            "-c",
-            "set termguicolors laststatus=0 noshowmode noruler cmdheight=0 ttimeout ttimeoutlen=20",
-            "-c",
-            r#"lua if vim.fn.executable('yazi') == 0 then
-                vim.api.nvim_err_writeln('Could not start Yazi: yazi is not in PATH')
-                return
-            end
-            local opts = {on_exit = function() vim.cmd('qa!') end}
-            if vim.fn.has('nvim-0.11') == 1 then
-                opts.term = true
-                vim.fn.jobstart({'yazi'}, opts)
-            else
-                vim.fn.termopen({'yazi'}, opts)
-            end
-            vim.keymap.set('t', '<Esc>', '<Esc>', {buffer = 0, nowait = true})
-            vim.cmd.startinsert()"#,
-        ])
-        .exec();
-    let error = Command::new("yazi").exec();
-    with_terminal(|terminal| notice(terminal, &format!("Could not start Yazi: {error}")))
 }
 
 fn with_terminal(run: impl FnOnce(&mut DefaultTerminal) -> io::Result<()>) -> io::Result<()> {
@@ -153,18 +116,6 @@ fn line(frame: &mut Frame, y: u16, text: impl Into<Line<'static>>) {
             Rect::new(1, y, area.width - 2, 1),
         );
     }
-}
-
-fn notice(terminal: &mut DefaultTerminal, text: &str) -> io::Result<()> {
-    terminal.draw(|frame| line(frame, 1, text.to_owned()))?;
-    while !matches!(
-        event::read()?,
-        Event::Key(KeyEvent {
-            kind: KeyEventKind::Press,
-            ..
-        })
-    ) {}
-    Ok(())
 }
 
 fn key(event: Event) -> Option<KeyEvent> {

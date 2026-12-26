@@ -7,7 +7,6 @@ import os
 import pathlib
 import pty
 import select
-import shutil
 import struct
 import subprocess
 import sys
@@ -189,7 +188,7 @@ class Regression(unittest.TestCase):
             rig.append(path, 'b', 'a', 'second preview must appear without moving')
             rig.see('second preview must appear without moving')
 
-    def test_popups_hop_artifacts_and_yazi_preserve_the_pi_pane(self):
+    def test_popups_hop_and_artifacts_preserve_the_pi_pane(self):
         with Rig(self.directory.name) as rig:
             (rig.root / 'ready').touch()
             path = rig.session('homepage work')
@@ -197,9 +196,6 @@ class Regression(unittest.TestCase):
                 file.write(json.dumps({'type': 'message', 'id': 'reply', 'parentId': 'a',
                                        'message': {'role': 'assistant', 'stopReason': 'stop',
                                                    'content': '[Preview](http://localhost:5173), `/`, and `docs/missing.md`'}}) + '\n')
-            yazi = rig.root / 'bin/yazi'
-            yazi.write_text('#!/bin/sh\nstty -icanon -echo\npwd > "$PIS_TEST_ROOT/yazi-cwd"\nprintf "YAZI fixture %s\\n" "$(stty size)"\ndd bs=1 count=1 of="${PIS_TEST_ROOT}/yazi-key" 2>/dev/null\n')
-            yazi.chmod(0o755)
             opener = rig.root / 'bin/open'
             opener.write_text('#!/bin/sh\nprintf "%s\\n" "$1" > "$PIS_TEST_ROOT/opened"\n')
             opener.chmod(0o755)
@@ -239,17 +235,6 @@ class Regression(unittest.TestCase):
             self.assertEqual((rig.root / 'opened').read_text().strip(), 'http://localhost:5173')
             rig.wait(lambda: rig.output[fd].count(b'PI fixture ready') > redraws)
 
-            for key in (b'q', b'\x1b'):
-                start = len(rig.output[fd])
-                os.write(fd, b'\x05')
-                rig.wait(lambda: b'YAZI fixture 29 124' in rig.output[fd][start:])
-                self.assertEqual(pathlib.Path((rig.root / 'yazi-cwd').read_text().strip()).resolve(),
-                                 (rig.root / 'a').resolve())
-                start = len(rig.output[fd])
-                os.write(fd, key)
-                rig.wait(lambda: b'PI fixture ready' in rig.output[fd][start:])
-                self.assertEqual((rig.root / 'yazi-key').read_bytes(), key)
-
             start = len(rig.output[fd])
             os.write(fd, b'\x13')
             rig.wait(lambda: b'j/k gg ^U/D Enter' in rig.output[fd][start:] and
@@ -260,26 +245,20 @@ class Regression(unittest.TestCase):
             self.assertIsNone(client.poll())
             self.assertEqual(rig.tmux('display-message', '-p', '-t', pane, '#{pane_id}', check=False).strip(), '')
 
-    @unittest.skipUnless(shutil.which('nvim') and shutil.which('yazi'), 'requires Neovim and Yazi')
-    def test_real_yazi_reads_theme_and_keymap_and_quits_without_probe_timeout(self):
+    def test_reattach_clears_the_disabled_yazi_shortcut(self):
         with Rig(self.directory.name) as rig:
-            config = rig.root / 'yazi-config'
-            config.mkdir()
-            (config / 'theme.toml').write_text('[mgr]\ncwd = { fg = "#12a4ec" }\n')
-            (config / 'keymap.toml').write_text('[[mgr.prepend_keymap]]\non = "<Esc>"\nrun = "quit"\n')
-            (rig.root / 'a/YAZI_THEME_FIXTURE').touch()
-            rig.env.update(YAZI_CONFIG_HOME=str(config), XDG_CACHE_HOME=str(rig.root / 'cache'),
-                           XDG_STATE_HOME=str(rig.root / 'state'))
-            _, fd = rig.start()
+            rig.start()
             rig.see('No saved sessions.')
-            for key in (b'q', b'\x1b'):
-                start = len(rig.output[fd])
-                os.write(fd, b'\x05')
-                rig.wait(lambda: b'YAZI_THEME_FIXTURE' in rig.output[fd][start:] and
-                         b'38;2;18;164;236' in rig.output[fd][start:])
-                start = len(rig.output[fd])
-                os.write(fd, key)
-                rig.wait(lambda: b'Pi sessions' in rig.output[fd][start:], timeout=2)
+            def root_keys():
+                return {line.split()[3] for line in rig.tmux('list-keys', '-T', 'root').splitlines()
+                        if line.split()[:3] == ['bind-key', '-T', 'root']}
+
+            self.assertIn('C-s', root_keys())
+            self.assertNotIn('C-e', root_keys())
+            rig.tmux('bind-key', '-n', 'C-e', 'display-popup', 'yazi')
+            self.assertIn('C-e', root_keys())
+            rig.start()
+            self.assertNotIn('C-e', root_keys())
 
     def test_hop_scrolls_continuously_and_selects_with_enter(self):
         with Rig(self.directory.name) as rig:
