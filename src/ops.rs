@@ -63,7 +63,10 @@ impl Pi {
             include_bytes!("../extensions/auto-name.ts"),
         )?;
         let mut command = self.command();
-        command.arg("-e").arg(script);
+        command
+            .env("PIS_EXECUTABLE", std::env::current_exe()?)
+            .arg("-e")
+            .arg(script);
         if let Some(session) = session {
             command.arg("--session").arg(session);
         }

@@ -386,6 +386,18 @@ pub(crate) fn back_to_picker(pane: &str) -> io::Result<()> {
     Ok(())
 }
 
+pub(crate) fn add_session(pane: &str, cwd: &Path) -> io::Result<()> {
+    let manager = Manager::for_popup(pane)?;
+    let root = pane_path(pane, "#{@pis-root}")?;
+    if root.as_os_str().is_empty() {
+        return Err(io::Error::other(
+            "could not identify the pis session directory",
+        ));
+    }
+    let window = manager.open(&root, None, Some(cwd), false, |_| Ok(false))?;
+    manager.switch(&window)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum WindowState {
     Idle,

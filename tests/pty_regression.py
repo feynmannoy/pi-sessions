@@ -34,6 +34,7 @@ case " $* " in
   *' --mode rpc '*) exec "$PIS_TEST_ROOT/bin/rename-fixture" "$@";;
 esac
 printf '%s\\n' "$@" > "$PIS_TEST_ROOT/pi-args"
+printf '%s\\n' "$PIS_EXECUTABLE" > "$PIS_TEST_ROOT/pis-executable"
 if [ -f "$PIS_TEST_ROOT/ready" ]; then printf 'PI fixture ready\\n'; fi
 exec sleep 60
 ''')
@@ -585,6 +586,37 @@ class Regression(unittest.TestCase):
             rig.send('d')
             rig.wait(lambda: rig.tmux('list-windows', '-t', 'pis', '-F', '#{window_name}').splitlines() == ['sessions'])
             self.assertTrue(missing.exists())
+
+    def test_add_opens_a_fresh_window_and_keeps_the_original_running(self):
+        with Rig(self.directory.name) as rig:
+            (rig.root / 'ready').touch()
+            project = rig.root / 'b/a project'
+            project.mkdir()
+            session = rig.session('original session', cwd='b/a project')
+            _, fd = rig.start()
+            rig.see('original session')
+            rig.send('Enter')
+            rig.see('PI fixture ready')
+            origin = rig.tmux('display-message', '-p', '-t', 'pis:', '#{window_id}').strip()
+            pane = rig.tmux('display-message', '-p', '-t', origin, '#{pane_id}').strip()
+            pid = rig.tmux('display-message', '-p', '-t', origin, '#{pane_pid}')
+            rig.tmux('set-option', '-w', '-t', origin, '@pis-state', 'working')
+            rig.tmux('set-option', '-w', '-t', origin, '@pis-file', str(session))
+
+            executable = (rig.root / 'pis-executable').read_text().strip()
+            subprocess.run([executable, '--pis-add'], cwd=project,
+                           env={**rig.env, 'TMUX_PANE': pane}, check=True, timeout=15)
+            fresh = rig.tmux('display-message', '-p', '-t', 'pis:', '#{window_id}').strip()
+            self.assertNotEqual(fresh, origin)
+            cwd = rig.tmux('display-message', '-p', '-t', fresh, '#{pane_current_path}').strip()
+            self.assertEqual(pathlib.Path(cwd).resolve(), project.resolve())
+            self.assertEqual(rig.tmux('display-message', '-p', '-t', origin, '#{pane_pid}'), pid)
+            self.assertEqual(rig.tmux('display-message', '-p', '-t', origin, '#{@pis-state}').strip(), 'working')
+            args = (rig.root / 'pi-args').read_text().splitlines()
+            self.assertNotIn('--session', args)
+            self.assertEqual(args[args.index('--session-dir') + 1], str(rig.root / 'sessions'))
+            os.write(fd, b'\x11')
+            rig.see('Running · 2')
 
     def test_new_dialog_uses_reattach_directory(self):
         with Rig(self.directory.name) as rig:

@@ -74,16 +74,50 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
         frame.set_cursor_position((search.x + 2 + visible.width() as u16, search.y));
     }
 
-    let visible_rows = usize::from(results.height / 2);
-    app.top = scroll_top(app.top, app.selected, visible_rows);
+    // Running windows already sort before history, including in filtered results.
+    let running = app.positions.partition_point(|&at| match app.rows[at] {
+        crate::Row::Live(..) => true,
+        crate::Row::Session(i, _) => app.active_window(&app.sessions[i].file.path).is_some(),
+        _ => false,
+    });
+    let height = usize::from(results.height);
+    app.top = scroll_top(app.top, app.selected, height.saturating_sub(1) / 2);
+    let crosses_groups = app.top < running && app.selected >= running;
+    if crosses_groups && 2 * (app.selected - app.top + 1) + 3 > height {
+        app.top += 1; // Reserve space for both headings and the gap.
+    }
     let folded = query.to_lowercase();
-    for (y, &at) in app
-        .positions
-        .iter()
-        .enumerate()
-        .skip(app.top)
-        .take(visible_rows)
-    {
+    let mut y = results.y;
+    for (i, &at) in app.positions.iter().enumerate().skip(app.top) {
+        let heading = i == app.top || i == running;
+        let gap = u16::from(i == running && i > app.top);
+        if results.bottom().saturating_sub(y) < 2 + u16::from(heading) + gap {
+            break; // Never draw an orphan heading or half a session.
+        }
+        y += gap;
+        if heading {
+            let (label, count, style) = if i < running {
+                ("Running", running, accent)
+            } else {
+                ("History", app.positions.len() - running, quiet)
+            };
+            let count = format!("{label} · {count}");
+            let inset = u16::from(results.width > label.width() as u16);
+            let width = results.width - inset;
+            let title = if count.width() <= usize::from(width) {
+                count
+            } else {
+                label.into()
+            };
+            text(
+                frame,
+                results.x + inset,
+                y,
+                width,
+                Line::styled(title, style),
+            );
+            y += 1;
+        }
         let row = app.rows[at];
         let Some(title) = app.row_title(row) else {
             continue;
@@ -99,8 +133,7 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
             crate::Row::Live(i, _) => (&app.live[i].cwd, Some(app.live[i].state)),
             _ => continue,
         };
-        let selected = y == app.selected;
-        let y = results.y + 2 * (y - app.top) as u16;
+        let selected = i == app.selected;
         if selected {
             popup_selection(
                 frame,
@@ -136,6 +169,7 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
                 Span::styled(truncate(&dir, room.saturating_sub(2).into()), quiet),
             ]),
         );
+        y += 2;
     }
     if app.positions.is_empty() {
         let message = if app.loading {
@@ -352,18 +386,81 @@ mod tests {
         assert_eq!(buffer[(0, 2)].symbol(), "├");
         assert_eq!(buffer[(23, 2)].symbol(), "┤");
         assert_eq!(buffer[(0, 10)].symbol(), "╰");
-        assert_eq!(buffer[(5, 3)].symbol(), "F");
-        assert_eq!(buffer[(5, 4)].symbol(), "•");
-        assert_eq!(buffer[(7, 4)].symbol(), "/");
-        assert_eq!(buffer[(7, 4)].fg, MUTED);
-        assert_eq!(buffer[(5, 5)].symbol(), "S");
-        assert_eq!(buffer[(5, 6)].symbol(), "•");
-        for y in [3, 4] {
+        assert_eq!(buffer[(5, 4)].symbol(), "F");
+        assert_eq!(buffer[(5, 5)].symbol(), "•");
+        assert_eq!(buffer[(7, 5)].symbol(), "/");
+        assert_eq!(buffer[(7, 5)].fg, MUTED);
+        assert_eq!(buffer[(5, 6)].symbol(), "S");
+        assert_eq!(buffer[(5, 7)].symbol(), "•");
+        for y in [4, 5] {
             assert_eq!(buffer[(1, y)].bg, super::super::POPUP_SELECTED);
         }
-        for (x, y) in [(2, 1), (5, 5), (5, 6), (25, 2)] {
+        for (x, y) in [(2, 1), (5, 3), (5, 6), (5, 7), (25, 2)] {
             assert_eq!(buffer[(x, y)].bg, Color::Reset);
         }
+    }
+
+    #[test]
+    fn running_and_history_headings_follow_filtering_and_scrolling() {
+        use crate::{
+            Switcher,
+            session::{FileKey, Session},
+            tmux::{ActiveWindow, WindowState},
+        };
+        use ratatui::{Terminal, backend::TestBackend};
+        let saved = |title: &str| Session {
+            file: FileKey {
+                path: format!("{title}.jsonl").into(),
+                modified: std::time::SystemTime::UNIX_EPOCH,
+                size: 0,
+            },
+            cwd: "/work/example".into(),
+            title: title.into(),
+        };
+        let running = saved("Active");
+        let windows = vec![(
+            running.file.path.clone(),
+            ActiveWindow {
+                id: "@1".into(),
+                entered: 0,
+                state: WindowState::Idle,
+                cwd: running.cwd.clone(),
+                title: running.title.clone(),
+            },
+        )];
+        let mut app = App::new(None, None, windows);
+        app.switcher = Some(Switcher::default());
+        app.sessions = vec![saved("Past"), running];
+        app.rebuild_rows();
+        let mut terminal = Terminal::new(TestBackend::new(60, 12)).unwrap();
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let left_line = |buf: &ratatui::buffer::Buffer, y: u16| {
+            (1..buf.area.width * 2 / 5 - 1)
+                .map(|x| buf[(x, y)].symbol())
+                .collect::<String>()
+        };
+        let buf = terminal.backend().buffer();
+        assert_eq!(left_line(buf, 3).trim(), "Running · 1");
+        assert!(left_line(buf, 4).contains("Active"));
+        assert!(left_line(buf, 6).trim().is_empty());
+        assert_eq!(left_line(buf, 7).trim(), "History · 1");
+        assert!(left_line(buf, 8).contains("Past"));
+
+        let mut narrow = Terminal::new(TestBackend::new(24, 9)).unwrap();
+        narrow.draw(|frame| draw(frame, &mut app)).unwrap();
+        assert!(left_line(narrow.backend().buffer(), 6).trim().is_empty());
+        app.move_to(1);
+        narrow.draw(|frame| draw(frame, &mut app)).unwrap();
+        assert_eq!(left_line(narrow.backend().buffer(), 3).trim(), "History");
+        assert_eq!(narrow.backend().buffer()[(1, 4)].symbol(), ">");
+
+        app.switcher.as_mut().unwrap().query = "past".into();
+        app.rebuild_rows();
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let buf = terminal.backend().buffer();
+        assert_eq!(left_line(buf, 3).trim(), "History · 1");
+        assert!(left_line(buf, 4).contains("Past"));
+        assert_eq!(app.positions.len(), 1);
     }
 
     #[test]

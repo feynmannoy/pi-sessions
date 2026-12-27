@@ -998,6 +998,11 @@ fn run(program: &str) -> io::Result<()> {
         ratatui::restore();
         return result;
     }
+    if args.next_if(|arg| arg == "--pis-add").is_some() {
+        let pane = std::env::var("TMUX_PANE").map_err(io::Error::other)?;
+        let cwd = std::env::current_dir()?;
+        return tmux::add_session(&pane, &cwd);
+    }
     if args.next_if(|arg| arg == "--pis-window").is_some() {
         let report = args
             .next()

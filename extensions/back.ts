@@ -4,6 +4,34 @@ import { autoName } from "./auto-name.ts";
 export default function (pi: ExtensionAPI) {
 	const picker = process.env.PIS_TMUX_PICKER;
 	const pane = process.env.TMUX_PANE;
+	const executable = process.env.PIS_EXECUTABLE;
+	if (picker && pane && executable) {
+		let adding = false;
+		pi.registerCommand("add", {
+			description: "Open a new Pi session in this directory without closing this one",
+			handler: async (_args, ctx) => {
+				if (adding) return;
+				adding = true;
+				const frames = ["◝", "◞", "◟", "◜"];
+				let tick = 0;
+				const key = "pis-add";
+				const draw = () => ctx.ui.setStatus(key,
+					ctx.ui.theme.fg("warning", `${frames[tick++ % frames.length]} Starting new session…`));
+				const timer = setInterval(draw, 180);
+				try {
+					draw();
+					const result = await pi.exec(executable, ["--pis-add"], { cwd: ctx.cwd });
+					if (result.code !== 0) ctx.ui.notify(result.stderr.trim() || "Could not open a new Pi session", "error");
+				} catch (error) {
+					ctx.ui.notify(`Could not open a new Pi session: ${error}`, "error");
+				} finally {
+					clearInterval(timer);
+					adding = false;
+					ctx.ui.setStatus(key, undefined);
+				}
+			},
+		});
+	}
 	if (picker && pane) {
 		const nameSession = autoName(pi);
 		const publishName = (name?: string) => pi.exec("tmux", ["set-option", "-w", "-t", pane, "@pis-title",
