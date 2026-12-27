@@ -4,7 +4,7 @@ use std::{
     collections::HashSet,
     fs::File,
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::Command,
 };
 
@@ -28,16 +28,29 @@ pub(crate) struct Artifact {
 impl Artifact {
     fn new(target: Target, label: &str, cwd: &Path) -> Self {
         let (fallback, detail, kind) = match &target {
-            Target::File(path) => (
-                path.file_name()
-                    .unwrap_or(path.as_os_str())
-                    .to_string_lossy()
-                    .into_owned(),
-                path.strip_prefix(cwd).unwrap_or(path).display().to_string(),
-                path.extension()
-                    .and_then(|ext| ext.to_str())
-                    .map_or_else(|| "Document".into(), str::to_ascii_uppercase),
-            ),
+            Target::File(path) => {
+                let detail = path
+                    .strip_prefix(cwd)
+                    .ok()
+                    .filter(|relative| {
+                        !relative.as_os_str().is_empty()
+                            && !relative.components().any(|c| c == Component::ParentDir)
+                    })
+                    .map_or_else(
+                        || path.display().to_string(),
+                        |relative| format!("./{}", relative.display()),
+                    );
+                (
+                    path.file_name()
+                        .unwrap_or(path.as_os_str())
+                        .to_string_lossy()
+                        .into_owned(),
+                    detail,
+                    path.extension()
+                        .and_then(|ext| ext.to_str())
+                        .map_or_else(|| "Document".into(), str::to_ascii_uppercase),
+                )
+            }
             Target::Url(url) => (
                 url.split_once("://")
                     .map_or(url.as_str(), |(_, value)| value)
@@ -47,7 +60,10 @@ impl Artifact {
             ),
         };
         let label = crate::session::single_line(label);
-        let title = if label.is_empty() || label == detail {
+        let title = if label.is_empty()
+            || label == detail
+            || detail.strip_prefix("./") == Some(label.as_str())
+        {
             crate::session::single_line(&fallback)
         } else {
             label
@@ -277,6 +293,29 @@ mod tests {
     use tempfile::NamedTempFile;
 
     #[test]
+    fn shows_local_paths_relative_without_changing_open_targets() {
+        let items = extract(
+            &json!({"content": "[./a.txt](./a.txt) [docs/b.txt](docs/b.txt) [outside](/other/c.txt) [parent](../d.txt)"}),
+            Path::new("/project"),
+        );
+        let shown: Vec<_> = items
+            .iter()
+            .map(|item| (item.title.as_str(), item.detail.as_str()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("a.txt", "./a.txt"),
+                ("b.txt", "./docs/b.txt"),
+                ("outside", "/other/c.txt"),
+                ("parent", "/project/../d.txt"),
+            ]
+        );
+        assert_eq!(items[0].target, Target::File("/project/./a.txt".into()));
+        assert_eq!(items[3].target, Target::File("/project/../d.txt".into()));
+    }
+
+    #[test]
     fn rejects_directory_syntax_without_checking_the_filesystem() {
         let message = json!({"content": "Root `/`, [folder](docs/), `./`, [up](../), [**Report**](docs/report.pdf)"});
         let items = extract(&message, Path::new("/nonexistent"));
@@ -287,7 +326,7 @@ mod tests {
                 &items[0].detail[..],
                 &items[0].kind[..]
             ),
-            ("Report", "docs/report.pdf", "PDF")
+            ("Report", "./docs/report.pdf", "PDF")
         );
         assert!(
             items[0]
@@ -315,7 +354,7 @@ mod tests {
                 (&items[1].title[..], &items[1].kind[..]),
                 ("Preview", "Web")
             );
-            assert_eq!(items[0].detail, "docs/report.md");
+            assert_eq!(items[0].detail, "./docs/report.md");
             assert_eq!(
                 items
                     .into_iter()

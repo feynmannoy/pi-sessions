@@ -343,7 +343,7 @@ fn bind_popups() -> io::Result<()> {
     ] {
         let (setup, geometry) = match mode {
             "hop" => ("", "-B -w 86% -h 80% -x C -y C".into()),
-            "workspace" => (side_width.as_str(), "-B -w \"$n\" -h 100% -x R -y 0".into()),
+            "workspace" => (side_width.as_str(), "-B -w \"$n\" -h 100% -x 0 -y 0".into()),
             _ => ("", format!("-w 58 -h 13 -x C -y C {style}")),
         };
         // run-shell expands the keypress context before invoking display-popup.

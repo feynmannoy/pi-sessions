@@ -17,6 +17,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 const REFRESH: Duration = Duration::from_secs(1);
 const FIRST_ROW: u16 = 3;
+const ENTRY_PREFIX: usize = 5;
 
 struct Entry {
     name: OsString,
@@ -30,6 +31,30 @@ struct Workspace {
     top: usize,
     modified: Option<SystemTime>,
     status: Option<io::Error>,
+}
+
+fn entry_icon(entry: &Entry) -> &'static str {
+    if entry.name == ".." {
+        return "\u{f148}";
+    }
+    if entry.directory {
+        return "\u{f07b}";
+    }
+    match Path::new(&entry.name)
+        .extension()
+        .and_then(OsStr::to_str)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("md" | "markdown") => "\u{f48a}",
+        Some("rs") => "\u{e7a8}",
+        Some("py") => "\u{e606}",
+        Some("js" | "mjs" | "jsx") => "\u{e60c}",
+        Some("ts" | "tsx") => "\u{e628}",
+        Some("json" | "toml" | "yaml" | "yml") => "\u{e60b}",
+        Some("png" | "jpg" | "jpeg" | "svg" | "gif" | "webp") => "\u{f03e}",
+        _ => "\u{f15b}",
+    }
 }
 
 impl Workspace {
@@ -128,7 +153,7 @@ impl Workspace {
     }
 
     fn draw(&self, frame: &mut Frame, colors: bool) {
-        let area = ui::draw_right_drawer(frame, colors);
+        let area = ui::draw_left_drawer(frame, colors);
         let x = area.x + 1;
         let width = area.width.saturating_sub(2);
         if width < 6 || area.height <= FIRST_ROW + 1 {
@@ -190,7 +215,20 @@ impl Workspace {
                 width,
                 Line::from(vec![
                     Span::styled(if selected { "> " } else { "  " }, style),
-                    Span::styled(ui::truncate(&name, room - 2), style),
+                    Span::styled(
+                        // Kitty can borrow adjacent space cells for a wide Nerd Font glyph.
+                        // Keep both padding cells styled like the icon in either row state.
+                        format!("{}  ", entry_icon(entry)),
+                        ui::color(
+                            colors,
+                            if entry.directory {
+                                Color::Rgb(163, 185, 207)
+                            } else {
+                                ui::MUTED
+                            },
+                        ),
+                    ),
+                    Span::styled(ui::truncate(&name, room - ENTRY_PREFIX), style),
                 ]),
             );
         }
@@ -347,6 +385,40 @@ mod tests {
         view.parent();
         assert_eq!(view.path, root.path());
         assert_eq!(view.entries[view.selected].name, "child");
+    }
+
+    #[test]
+    fn file_icon_and_its_padding_keep_the_same_style_when_selection_moves() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("README.md"), "").unwrap();
+        let mut view = Workspace::new(root.path().into());
+        let mut terminal = Terminal::new(TestBackend::new(34, 12)).unwrap();
+        for selected in [1, 0, 1] {
+            view.selected = selected;
+            terminal.draw(|frame| view.draw(frame, true)).unwrap();
+            let buf = terminal.backend().buffer();
+            let y = FIRST_ROW + 1;
+            let icon = &buf[(3, y)];
+            assert_eq!(icon.symbol(), "\u{f48a}");
+            assert_eq!(
+                icon.bg,
+                if selected == 1 {
+                    ui::SELECTED_BG
+                } else {
+                    Color::Reset
+                }
+            );
+            for x in 4..6 {
+                let pad = &buf[(x, y)];
+                assert_eq!(pad.symbol(), " ");
+                assert_eq!(
+                    (pad.fg, pad.bg, pad.modifier),
+                    (icon.fg, icon.bg, icon.modifier)
+                );
+            }
+            assert_eq!(buf[(6, y)].symbol(), "R");
+        }
     }
 
     #[test]

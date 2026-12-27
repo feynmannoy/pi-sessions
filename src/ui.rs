@@ -2,7 +2,7 @@ mod switcher;
 
 use crate::{
     App, Dialog, Row,
-    session::{Kind, Model, Preview},
+    session::{Kind, Message, Model, Preview},
     tmux::WindowState,
 };
 use chrono::{DateTime, Local};
@@ -32,6 +32,9 @@ const PREVIEW_BORDER: Color = Color::Rgb(86, 97, 109);
 pub(crate) const SELECTED_BG: Color = Color::Rgb(48, 41, 33);
 pub(crate) const SELECTED_TEXT: Color = Color::Rgb(241, 211, 152);
 pub(crate) const SELECTED_DETAIL: Color = Color::Rgb(205, 187, 159);
+pub(crate) const POPUP_ACCENT: Color = Color::Rgb(184, 206, 228);
+const POPUP_SELECTED: Color = Color::Rgb(45, 59, 75);
+const POPUP_SELECTED_UNFOCUSED: Color = Color::Rgb(40, 52, 66);
 pub(crate) const RULE: Color = Color::Rgb(92, 103, 115);
 pub(crate) const MUTED: Color = Color::Rgb(167, 178, 191);
 pub(crate) const MIN_LIST_WIDTH: u16 = 22;
@@ -88,10 +91,34 @@ pub(crate) fn text(frame: &mut Frame, x: u16, y: u16, width: u16, text: impl Int
     }
 }
 
-pub(crate) fn draw_right_drawer(frame: &mut Frame, colors: bool) -> Rect {
+pub(crate) fn popup_selection(frame: &mut Frame, area: Rect, colors: bool, focused: bool) {
+    if colors {
+        frame.buffer_mut().set_style(
+            area,
+            Style::default().bg(if focused {
+                POPUP_SELECTED
+            } else {
+                POPUP_SELECTED_UNFOCUSED
+            }),
+        );
+    }
+}
+
+pub(crate) fn popup_marker(selected: bool, colors: bool) -> Span<'static> {
+    if selected {
+        Span::styled(
+            "> ",
+            color(colors, POPUP_ACCENT).add_modifier(Modifier::BOLD),
+        )
+    } else {
+        Span::raw("  ")
+    }
+}
+
+pub(crate) fn draw_left_drawer(frame: &mut Frame, colors: bool) -> Rect {
     let area = frame.area();
     let block = Block::default()
-        .borders(Borders::LEFT)
+        .borders(Borders::RIGHT)
         .border_style(color(colors, RULE));
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -668,46 +695,60 @@ struct PreviewEntry {
     height: usize,
 }
 
+impl PreviewEntry {
+    fn new(message: &Message, colors: bool, body_width: u16) -> Self {
+        let role = match message.kind {
+            Kind::User => Some(("You", Color::Rgb(184, 213, 231))),
+            Kind::Assistant => Some(("Pi", Color::Rgb(196, 217, 188))),
+            Kind::Tools | Kind::Notice => None,
+        }
+        .map(|(name, tone)| Span::styled(name, color(colors, tone).add_modifier(Modifier::BOLD)));
+        let mut lines = Vec::new();
+        if role.is_some() {
+            if let Some(name) = &message.skill {
+                lines.push(Line::styled(
+                    format!("Skill · {name}"),
+                    color(colors, Color::LightMagenta),
+                ));
+            }
+            markdown(&message.body, colors, usize::from(body_width), &mut lines);
+            if message.truncated {
+                lines.push(Line::styled(
+                    "… Open in Pi for the rest.",
+                    color(colors, MUTED),
+                ));
+            }
+        } else {
+            lines.push(Line::styled(message.body.clone(), color(colors, MUTED)));
+        }
+        let body = Paragraph::new(lines).wrap(Wrap { trim: false });
+        let height = body.line_count(body_width).max(1) + if role.is_some() { 2 } else { 0 };
+        Self { role, body, height }
+    }
+}
+
 impl PreviewLayout {
     fn new(preview: &Preview, colors: bool, width: u16) -> Self {
-        let body_width = width - 4;
         let entries = preview
             .messages
             .iter()
-            .map(|message| {
-                let role = match message.kind {
-                    Kind::User => Some(("You", Color::Rgb(184, 213, 231))),
-                    Kind::Assistant => Some(("Pi", Color::Rgb(196, 217, 188))),
-                    Kind::Tools | Kind::Notice => None,
-                }
-                .map(|(name, tone)| {
-                    Span::styled(name, color(colors, tone).add_modifier(Modifier::BOLD))
-                });
-                let mut lines = Vec::new();
-                if role.is_some() {
-                    if let Some(name) = &message.skill {
-                        lines.push(Line::styled(
-                            format!("Skill · {name}"),
-                            color(colors, Color::LightMagenta),
-                        ));
-                    }
-                    markdown(&message.body, colors, usize::from(body_width), &mut lines);
-                    if message.truncated {
-                        lines.push(Line::styled(
-                            "… Open in Pi for the rest.",
-                            color(colors, MUTED),
-                        ));
-                    }
-                } else {
-                    lines.push(Line::styled(message.body.clone(), color(colors, MUTED)));
-                }
-                let body = Paragraph::new(lines).wrap(Wrap { trim: false });
-                let height =
-                    body.line_count(body_width).max(1) + if role.is_some() { 2 } else { 0 };
-                PreviewEntry { role, body, height }
-            })
+            .map(|message| PreviewEntry::new(message, colors, width - 4))
             .collect();
         Self { width, entries }
+    }
+
+    fn latest(preview: &Preview, colors: bool, width: u16) -> Self {
+        let messages = &preview.messages;
+        let entry = messages
+            .iter()
+            .rev()
+            .find(|m| matches!(m.kind, Kind::User | Kind::Assistant) && !m.body.trim().is_empty())
+            .or_else(|| messages.iter().find(|m| matches!(m.kind, Kind::Notice)))
+            .map(|message| PreviewEntry::new(message, colors, width));
+        Self {
+            width,
+            entries: entry.into_iter().collect(),
+        }
     }
 
     fn draw(&self, frame: &mut Frame, area: Rect, offset: &mut u16, colors: bool) {
@@ -1054,6 +1095,46 @@ mod tests {
         assert!(!indicator.modifier.contains(Modifier::REVERSED));
         assert!((1..23).any(|x| buffer[(x, 0)].symbol() == "…"));
         assert_eq!(buffer[(4, 1)].symbol(), "•");
+    }
+
+    #[test]
+    fn latest_preview_uses_the_same_markdown_as_the_outer_preview() {
+        let message = |kind, body: &str| Message {
+            kind,
+            body: body.into(),
+            skill: None,
+            truncated: false,
+        };
+        let preview = Preview {
+            messages: [
+                message(Kind::User, "old prompt"),
+                message(
+                    Kind::Assistant,
+                    "## Summary\n\n- **Done**\n- `cargo test`\n- [Docs](https://example.org)",
+                ),
+                message(Kind::Tools, "tool output"),
+            ]
+            .into(),
+            model: None,
+            tokens: None,
+        };
+        let latest = PreviewLayout::latest(&preview, true, 44);
+        let outer = PreviewLayout::new(&preview, true, 48);
+        assert_eq!(latest.entries.len(), 1);
+        assert_eq!(latest.entries[0].body, outer.entries[1].body);
+        let mut terminal = Terminal::new(TestBackend::new(44, 5)).unwrap();
+        terminal
+            .draw(|frame| frame.render_widget(&latest.entries[0].body, frame.area()))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(0, 0)].symbol(), "S");
+        assert!(buffer[(0, 0)].modifier.contains(Modifier::BOLD));
+        assert_eq!(buffer[(0, 1)].symbol(), "•");
+        assert_eq!(buffer[(2, 1)].symbol(), "D");
+        assert!(buffer[(2, 1)].modifier.contains(Modifier::BOLD));
+        assert_eq!(buffer[(2, 2)].symbol(), "c");
+        assert_eq!(buffer[(2, 2)].fg, Color::LightMagenta);
+        assert_eq!(buffer[(2, 3)].symbol(), "D");
     }
 
     #[test]

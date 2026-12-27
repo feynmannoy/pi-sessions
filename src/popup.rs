@@ -333,22 +333,10 @@ fn draw_artifacts(
     for (offset, artifact) in targets.iter().skip(top).take(count).enumerate() {
         let y = ARTIFACT_START + offset as u16 * ARTIFACT_ROWS;
         let active = top + offset == selected;
-        if active && colors {
-            frame.buffer_mut().set_style(
-                Rect::new(1, y, width, 2),
-                Style::default().bg(ui::SELECTED_BG),
-            );
+        if active {
+            ui::popup_selection(frame, Rect::new(1, y, width, ARTIFACT_ROWS), colors, true);
         }
-        let title_style = if active {
-            color(colors, ui::SELECTED_TEXT).add_modifier(Modifier::BOLD)
-        } else {
-            strong
-        };
-        let detail_style = if active {
-            color(colors, ui::SELECTED_DETAIL)
-        } else {
-            quiet
-        };
+        let title_style = if active { Style::default() } else { strong };
         let kind = if width >= 36 {
             ui::truncate(&artifact.kind, 8)
         } else {
@@ -360,7 +348,7 @@ fn draw_artifacts(
             frame,
             y,
             Line::from(vec![
-                Span::styled(if active { "> " } else { "  " }, title_style),
+                ui::popup_marker(active, colors),
                 Span::styled(
                     ui::truncate(&artifact.title, usize::from(title_width)),
                     title_style,
@@ -372,7 +360,7 @@ fn draw_artifacts(
             area.width - 1 - kind_width,
             y,
             kind_width,
-            Line::styled(kind, detail_style),
+            Line::styled(kind, quiet),
         );
         ui::text(
             frame,
@@ -381,7 +369,7 @@ fn draw_artifacts(
             width - 2,
             Line::styled(
                 ui::truncate(&artifact.detail, usize::from(width - 2)),
-                detail_style,
+                quiet,
             ),
         );
     }
@@ -422,5 +410,34 @@ fn draw_artifacts(
                 color(colors, Color::LightRed),
             ),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::{Terminal, backend::TestBackend};
+
+    #[test]
+    fn artifact_selection_uses_the_switcher_palette_for_both_rows() {
+        let targets = [Artifact {
+            target: artifacts::Target::File("/project/a.txt".into()),
+            title: "a.txt".into(),
+            detail: "./a.txt".into(),
+            kind: "TXT".into(),
+        }];
+        let mut terminal = Terminal::new(TestBackend::new(56, 11)).unwrap();
+        terminal
+            .draw(|frame| draw_artifacts(frame, &targets, 0, 4, 0, "", true))
+            .unwrap();
+        let screen = terminal.backend().buffer();
+        let marker = &screen[(1, ARTIFACT_START)];
+        assert_eq!(marker.symbol(), ">");
+        assert_eq!(marker.fg, ui::POPUP_ACCENT);
+        let detail = &screen[(3, ARTIFACT_START + 1)];
+        assert_eq!(detail.symbol(), ".");
+        assert_eq!(detail.fg, ui::MUTED);
+        assert_eq!(marker.bg, Color::Rgb(45, 59, 75));
+        assert_eq!(detail.bg, marker.bg);
     }
 }

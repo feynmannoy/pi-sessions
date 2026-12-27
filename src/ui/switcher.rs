@@ -1,19 +1,13 @@
 use super::{
-    AMBER_SOFT, App, Color, Kind, Line, MUTED, Modifier, PREVIEW_BORDER, RULE, Rect, Span, Style,
-    color, scroll_top, text, truncate, window_state,
+    AMBER_SOFT, App, Line, MUTED, Modifier, POPUP_ACCENT, PreviewLayout, RULE, Rect, Span, Style,
+    color, popup_marker, popup_selection, project_style, scroll_top, text, truncate, window_state,
 };
 use ratatui::{
     Frame,
     widgets::{Block, BorderType, Borders, Paragraph, Wrap},
 };
+use std::path::Path;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
-
-const PANEL: Color = Color::Rgb(28, 36, 46);
-const PREVIEW: Color = Color::Rgb(21, 25, 31);
-const FOCUS: Color = Color::Rgb(163, 185, 207);
-const ACCENT: Color = Color::Rgb(184, 206, 228);
-const SELECTED: Color = Color::Rgb(45, 59, 75);
-const SELECTED_UNFOCUSED: Color = Color::Rgb(40, 52, 66);
 
 pub(super) fn draw(frame: &mut Frame, app: &mut App) {
     let switcher = app.switcher.as_ref().unwrap();
@@ -22,51 +16,22 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
     let body = area.height - 1;
     let searching = switcher.searching;
     let quiet = color(app.colors, MUTED);
-    let accent = color(app.colors, ACCENT).add_modifier(Modifier::BOLD);
-    let panel = |frame: &mut Frame, area, title, focused, preview| {
-        let border = if focused {
-            FOCUS
-        } else if preview {
-            PREVIEW_BORDER
-        } else {
-            RULE
-        };
-        let fill = if preview { PREVIEW } else { PANEL };
-        let mut style = Style::default();
-        if app.colors {
-            style = style.bg(fill);
-        }
+    let accent = color(app.colors, POPUP_ACCENT).add_modifier(Modifier::BOLD);
+    let panel = |frame: &mut Frame, area| {
         let block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .border_style(color(app.colors, border))
-            .style(style)
-            .title(Line::styled(title, if focused { accent } else { quiet }).centered());
+            .border_style(color(app.colors, RULE));
         let inner = block.inner(area);
         frame.render_widget(block, area);
         inner
     };
-    let search = panel(
-        frame,
-        Rect::new(0, 0, left, 3),
-        " Search sessions ",
-        searching,
-        false,
-    );
-    let results = panel(
-        frame,
-        Rect::new(0, 4, left, body - 4),
-        " Results ",
-        !searching,
-        false,
-    );
-    let preview = panel(
-        frame,
-        Rect::new(left + 1, 0, area.width - left - 1, body),
-        " Preview ",
-        false,
-        true,
-    );
+    let search = panel(frame, Rect::new(0, 0, left, 3));
+    // The results' top edge replaces the search's bottom edge (one shared cell row).
+    let results = panel(frame, Rect::new(0, 2, left, body - 2));
+    frame.buffer_mut()[(0, 2)].set_symbol("├");
+    frame.buffer_mut()[(left - 1, 2)].set_symbol("┤");
+    let preview = panel(frame, Rect::new(left + 1, 0, area.width - left - 1, body));
 
     let count = format!("{} / {}", app.positions.len(), switcher.total);
     let mut room = search.width.saturating_sub(3);
@@ -109,43 +74,42 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
         frame.set_cursor_position((search.x + 2 + visible.width() as u16, search.y));
     }
 
-    app.top = scroll_top(app.top, app.selected, usize::from(results.height));
+    let visible_rows = usize::from(results.height / 2);
+    app.top = scroll_top(app.top, app.selected, visible_rows);
     let folded = query.to_lowercase();
     for (y, &at) in app
         .positions
         .iter()
         .enumerate()
         .skip(app.top)
-        .take(usize::from(results.height))
+        .take(visible_rows)
     {
         let row = app.rows[at];
         let Some(title) = app.row_title(row) else {
             continue;
         };
-        let state = match row {
-            crate::Row::Session(i, _) => app
-                .active_window(&app.sessions[i].file.path)
-                .map(|w| w.state),
-            crate::Row::Live(i, _) => Some(app.live[i].state),
-            _ => None,
+        let (cwd, state) = match row {
+            crate::Row::Session(i, _) => {
+                let session = &app.sessions[i];
+                (
+                    &session.cwd,
+                    app.active_window(&session.file.path).map(|w| w.state),
+                )
+            }
+            crate::Row::Live(i, _) => (&app.live[i].cwd, Some(app.live[i].state)),
+            _ => continue,
         };
         let selected = y == app.selected;
-        let y = results.y + (y - app.top) as u16;
-        if selected && app.colors {
-            frame.buffer_mut().set_style(
-                Rect::new(results.x, y, results.width, 1),
-                Style::default().bg(if searching {
-                    SELECTED_UNFOCUSED
-                } else {
-                    SELECTED
-                }),
+        let y = results.y + 2 * (y - app.top) as u16;
+        if selected {
+            popup_selection(
+                frame,
+                Rect::new(results.x, y, results.width, 2),
+                app.colors,
+                !searching,
             );
         }
-        let mark = if selected {
-            Span::styled("> ", accent)
-        } else {
-            Span::raw("  ")
-        };
+        let mark = popup_marker(selected, app.colors);
         let status = state.map_or_else(
             || Span::raw("  "),
             |state| window_state(app.colors, state, app.spinner),
@@ -160,6 +124,18 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
             spans.push(Span::raw(title));
         }
         text(frame, results.x, y, results.width, Line::from(spans));
+        let room = results.width.saturating_sub(4);
+        let dir = display_directory(cwd);
+        text(
+            frame,
+            results.x + 4,
+            y + 1,
+            room,
+            Line::from(vec![
+                Span::styled("• ", project_style(app.colors, cwd)),
+                Span::styled(truncate(&dir, room.saturating_sub(2).into()), quiet),
+            ]),
+        );
     }
     if app.positions.is_empty() {
         let message = if app.loading {
@@ -207,7 +183,7 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
     text(frame, 1, body, width, Line::styled(message, style));
 }
 
-fn draw_preview(frame: &mut Frame, app: &App, area: Rect, accent: Style, quiet: Style) {
+fn draw_preview(frame: &mut Frame, app: &mut App, area: Rect, accent: Style, quiet: Style) {
     let Some(title) = app.current_row().and_then(|row| app.row_title(row)) else {
         return;
     };
@@ -226,26 +202,12 @@ fn draw_preview(frame: &mut Frame, app: &App, area: Rect, accent: Style, quiet: 
         Line::styled(truncate(title, width.into()), accent),
     );
     if let Some(cwd) = cwd {
-        let cwd = std::env::var_os("HOME")
-            .and_then(|home| {
-                cwd.strip_prefix(home).ok().map(|rest| {
-                    if rest.as_os_str().is_empty() {
-                        "~".into()
-                    } else {
-                        format!("~/{}", rest.display())
-                    }
-                })
-            })
-            .unwrap_or_else(|| cwd.display().to_string());
         text(
             frame,
             x,
             area.y + 1,
             width,
-            Line::styled(
-                truncate(&crate::session::single_line(&cwd), width.into()),
-                quiet,
-            ),
+            Line::styled(truncate(&display_directory(cwd), width.into()), quiet),
         );
     }
     text(
@@ -259,38 +221,49 @@ fn draw_preview(frame: &mut Frame, app: &App, area: Rect, accent: Style, quiet: 
     if y >= area.bottom() {
         return;
     }
-    let (body, style) =
-        if let Some(preview) = &app.preview {
-            if let Some(message) = preview.messages.iter().rev().find(|m| {
-                matches!(m.kind, Kind::User | Kind::Assistant) && !m.body.trim().is_empty()
-            }) {
-                (message.body.as_str(), Style::default())
-            } else {
-                (
-                    preview
-                        .messages
-                        .iter()
-                        .find(|m| matches!(m.kind, Kind::Notice))
-                        .map_or("No messages to preview.", |m| m.body.as_str()),
-                    quiet,
-                )
-            }
-        } else if let Some(window) = live.filter(|w| w.file.is_none()) {
-            (
-                if window.path.as_os_str().is_empty() {
-                    "No session file yet."
-                } else {
-                    "Session file not found."
-                },
-                quiet,
-            )
+    let notice = if app.preview.is_some() {
+        "No messages to preview."
+    } else if let Some(window) = live.filter(|w| w.file.is_none()) {
+        if window.path.as_os_str().is_empty() {
+            "No session file yet."
         } else {
-            ("Loading preview…", quiet)
-        };
+            "Session file not found."
+        }
+    } else {
+        "Loading preview…"
+    };
+    let body_area = Rect::new(x, y, width, area.bottom() - y);
+    if let Some(preview) = &app.preview {
+        if app.preview_layout.width != width {
+            app.preview_layout = PreviewLayout::latest(preview, app.colors, width);
+        }
+        if let Some(entry) = app.preview_layout.entries.first() {
+            frame.render_widget(&entry.body, body_area);
+            return;
+        }
+    }
     frame.render_widget(
-        Paragraph::new(body).style(style).wrap(Wrap { trim: true }),
-        Rect::new(x, y, width, area.bottom() - y),
+        Paragraph::new(notice)
+            .style(quiet)
+            .wrap(Wrap { trim: true }),
+        body_area,
     );
+}
+
+fn display_directory(cwd: &Path) -> String {
+    let path = std::env::home_dir()
+        .and_then(|home| cwd.strip_prefix(home).ok())
+        .map_or_else(
+            || cwd.to_path_buf(),
+            |rest| {
+                if rest.as_os_str().is_empty() {
+                    "~".into()
+                } else {
+                    Path::new("~").join(rest)
+                }
+            },
+        );
+    crate::session::single_line(&path.to_string_lossy())
 }
 
 fn match_range(title: &str, folded_query: &str) -> Option<std::ops::Range<usize>> {
@@ -344,6 +317,86 @@ fn footer_hint(width: u16, searching: bool, can_switch: bool) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ratatui::style::Color;
+
+    #[test]
+    fn panes_share_a_border_and_only_the_selected_session_has_a_background() {
+        use crate::{
+            Switcher,
+            tmux::{ActiveWindow, WindowState},
+        };
+        use ratatui::{Terminal, backend::TestBackend};
+        let windows = ["First", "Second"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, title)| {
+                (
+                    std::path::PathBuf::new(),
+                    ActiveWindow {
+                        id: format!("@{i}"),
+                        entered: 0,
+                        state: WindowState::Idle,
+                        cwd: "/work/example".into(),
+                        title: title.into(),
+                    },
+                )
+            })
+            .collect();
+        let mut app = App::new(None, None, windows);
+        app.switcher = Some(Switcher::default());
+        app.colors = true;
+        app.rebuild_rows();
+        let mut terminal = Terminal::new(TestBackend::new(60, 12)).unwrap();
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(0, 2)].symbol(), "├");
+        assert_eq!(buffer[(23, 2)].symbol(), "┤");
+        assert_eq!(buffer[(0, 10)].symbol(), "╰");
+        assert_eq!(buffer[(5, 3)].symbol(), "F");
+        assert_eq!(buffer[(5, 4)].symbol(), "•");
+        assert_eq!(buffer[(7, 4)].symbol(), "/");
+        assert_eq!(buffer[(7, 4)].fg, MUTED);
+        assert_eq!(buffer[(5, 5)].symbol(), "S");
+        assert_eq!(buffer[(5, 6)].symbol(), "•");
+        for y in [3, 4] {
+            assert_eq!(buffer[(1, y)].bg, super::super::POPUP_SELECTED);
+        }
+        for (x, y) in [(2, 1), (5, 5), (5, 6), (25, 2)] {
+            assert_eq!(buffer[(x, y)].bg, Color::Reset);
+        }
+    }
+
+    #[test]
+    fn all_frame_edges_are_titleless_and_the_same_color_in_both_modes() {
+        use crate::Switcher;
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut app = App::new(None, None, vec![]);
+        app.colors = true;
+        let mut terminal = Terminal::new(TestBackend::new(60, 12)).unwrap();
+        for searching in [false, true] {
+            app.switcher = Some(Switcher {
+                searching,
+                ..Switcher::default()
+            });
+            terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+            let buf = terminal.backend().buffer();
+            for y in [0, 2, 10] {
+                for x in 1..23 {
+                    assert_eq!(buf[(x, y)].symbol(), "─");
+                    assert_eq!(buf[(x, y)].fg, RULE);
+                }
+            }
+            for y in [0, 10] {
+                for x in 26..59 {
+                    assert_eq!(buf[(x, y)].symbol(), "─");
+                    assert_eq!(buf[(x, y)].fg, RULE);
+                }
+            }
+            for (x, y) in [(0, 1), (0, 2), (23, 2), (23, 6), (25, 6), (59, 6)] {
+                assert_eq!(buf[(x, y)].fg, RULE);
+            }
+        }
+    }
 
     #[test]
     fn footer_drops_whole_hints_and_preserves_escape() {

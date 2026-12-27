@@ -19,6 +19,7 @@ import unittest
 BINARY = os.path.abspath(sys.argv.pop(1))
 SWITCHER_READY = re.compile(rb'Enter(?: |\x1b\[C|\x1b\[[0-9;]*m|\x1b\(B)+Switch')
 ARTIFACT_BORDER = re.compile(rb'\x1b\[(?:11|12);(?:41|42)H' + ('┌' + '─' * 56 + '┐').encode())
+ARTIFACT_BOTTOM = re.compile(rb'\x1b\[(?:23|24);(?:41|42)H' + ('└' + '─' * 56 + '┘').encode())
 
 
 class Rig:
@@ -229,8 +230,10 @@ class Regression(unittest.TestCase):
 
             popup_start = len(rig.output[fd])
             os.write(fd, b'\x0f')
-            rig.wait(lambda: b'http://localhost:5173' in rig.output[fd] and b'missing.md' in rig.output[fd])
+            rig.wait(lambda: b'http://localhost:5173' in rig.output[fd][popup_start:]
+                     and b'./docs/missing.md' in rig.output[fd][popup_start:])
             rig.wait(lambda: ARTIFACT_BORDER.search(rig.output[fd], popup_start))
+            rig.wait(lambda: ARTIFACT_BOTTOM.search(rig.output[fd], popup_start))
             self.assertEqual(rig.tmux('display-message', '-p', '-t', pane, '#{pane_width}x#{pane_height}').strip(), '140x35')
             self.assertNotIn(b'File  /', rig.output[fd])
             self.assertFalse((rig.root / 'opened').exists())
@@ -258,8 +261,11 @@ class Regression(unittest.TestCase):
             start = len(rig.output[fd])
             os.write(fd, b'\x13')
             rig.wait(lambda: SWITCHER_READY.search(rig.output[fd], start))
-            self.assertIn(b'Results', rig.output[fd][start:])
-            self.assertIn(b'Preview', rig.output[fd][start:])
+            self.assertIn('├'.encode(), rig.output[fd][start:])
+            self.assertIn(b'Search by title', rig.output[fd][start:])
+            self.assertIn(b'Last message', rig.output[fd][start:])
+            rig.wait(lambda: b'Preview,' in rig.output[fd][start:])
+            self.assertNotIn(b'[Preview](', rig.output[fd][start:])
             self.assertIn('╭'.encode(), rig.output[fd][start:])
             self.assertNotIn(b'current', rig.output[fd][start:])
             os.write(fd, b'\x11')
@@ -278,7 +284,8 @@ class Regression(unittest.TestCase):
             start = len(rig.output[fd])
             os.write(fd, b'\x0f')
             rig.wait(lambda: b'No artifacts in the last reply.' in rig.output[fd][start:])
-            self.assertTrue(ARTIFACT_BORDER.search(rig.output[fd], start))
+            rig.wait(lambda: ARTIFACT_BORDER.search(rig.output[fd], start))
+            rig.wait(lambda: ARTIFACT_BOTTOM.search(rig.output[fd], start))
             self.assertNotIn(b'Enter Open', rig.output[fd][start:])
             os.write(fd, b'\x11')
             rig.see('no artifacts fixture')
@@ -444,9 +451,11 @@ class Regression(unittest.TestCase):
             start = len(rig.output[fd])
             os.write(fd, b'\x05')
             rig.wait(lambda: b'README.md' in rig.output[fd][start:])
-            rig.wait(lambda: b'\x1b[35;106H' + '│'.encode() in rig.output[fd][start:])
             draw = rig.output[fd].index(b'Workspace', start)
-            self.assertIn(b'\x1b[2;106H' + '│'.encode(), rig.output[fd][draw:])
+            right_edge = re.compile(rb'\x1b\[3;(?:35H|34H(?:\x1b\[[0-9;]*[Km])*\x1b\[C)' + '│'.encode())
+            rig.wait(lambda: right_edge.search(rig.output[fd], draw))
+            self.assertIn('\uf07b'.encode(), rig.output[fd][draw:])  # folder
+            self.assertIn('\uf48a'.encode(), rig.output[fd][draw:])  # Markdown
             self.assertNotIn('┌'.encode(), rig.output[fd][draw:])
             self.assertNotIn('─'.encode() * 10, rig.output[fd][draw:])
             self.assertNotIn(b'Nested.txt', rig.output[fd][start:])
