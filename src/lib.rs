@@ -78,11 +78,17 @@ enum Selection {
     Window(String),
 }
 
+#[derive(Default)]
+struct Switcher {
+    query: String,
+    searching: bool,
+    total: usize,
+}
+
 struct App {
     index: Option<Index>,
     previews: Option<Previews>,
-    sidebar: Option<PathBuf>,
-    history_changed: bool,
+    switcher: Option<Switcher>,
     sessions: Vec<Session>,
     selected: usize,
     top: usize,
@@ -125,8 +131,7 @@ impl App {
         Self {
             index,
             previews,
-            sidebar: None,
-            history_changed: false,
+            switcher: None,
             sessions: Vec::new(),
             selected: 0,
             top: 0,
@@ -156,6 +161,21 @@ impl App {
 
     fn current_row(&self) -> Option<Row> {
         self.rows.get(*self.positions.get(self.selected)?).copied()
+    }
+
+    fn row_title(&self, row: Row) -> Option<&str> {
+        match row {
+            Row::Live(index, _) => Some(&self.live[index].title),
+            Row::Session(index, _) => {
+                let session = &self.sessions[index];
+                Some(
+                    self.active_window(&session.file.path)
+                        .filter(|window| !window.title.is_empty())
+                        .map_or(&session.title, |window| &window.title),
+                )
+            }
+            _ => None,
+        }
     }
 
     fn current(&self) -> Option<&Session> {
@@ -260,12 +280,24 @@ impl App {
             self.rows
                 .extend([Row::Session(i, false), Row::Session(i, true)]);
         }
-        if self.remaining && !self.loading || self.revealing {
+        if self.switcher.is_none() && (self.remaining && !self.loading || self.revealing) {
             if !self.rows.is_empty() {
                 self.rows.push(Row::Blank);
             }
             self.positions.push(self.rows.len());
             self.rows.push(Row::More);
+        }
+        if let Some(switcher) = &mut self.switcher {
+            switcher.total = self.positions.len();
+            if !switcher.query.is_empty() {
+                let query = switcher.query.to_lowercase();
+                let mut positions = std::mem::take(&mut self.positions);
+                positions.retain(|&row| {
+                    self.row_title(self.rows[row])
+                        .is_some_and(|title| title.to_lowercase().contains(&query))
+                });
+                self.positions = positions;
+            }
         }
         if let Some(selection) = &self.restore
             && let Some(index) =
@@ -339,7 +371,6 @@ impl App {
                 }),
             };
             if let Some(result) = result {
-                self.history_changed |= result.updated.is_some() || !result.removed.is_empty();
                 self.pending = None;
                 self.restore = self.selection().filter(|selection| {
                     !matches!(selection, Selection::File(path) if result.removed.contains(path))
@@ -421,16 +452,6 @@ impl App {
         if !self.remaining || self.loading {
             return;
         }
-        if self.index.is_none()
-            && let Some(root) = &self.sidebar
-        {
-            let known = self
-                .sessions
-                .iter()
-                .map(|session| session.file.path.clone())
-                .collect();
-            self.index = Some(Index::excluding(root.clone(), known));
-        }
         if self
             .index
             .as_ref()
@@ -506,9 +527,11 @@ impl App {
                     && key.kind != KeyEventKind::Release
                 {
                     let ctrl = key.modifiers == KeyModifiers::CONTROL;
-                    back = self.sidebar.is_some() && ctrl && key.code == KeyCode::Char('q');
-                    if matches!(key.code, KeyCode::Esc | KeyCode::Char('q'))
-                        || (self.sidebar.is_some() && ctrl && key.code == KeyCode::Char('s'))
+                    let switching = self.switcher.is_some();
+                    back = switching && ctrl && key.code == KeyCode::Char('q');
+                    if back
+                        || key.code == KeyCode::Esc
+                        || (!switching && key.code == KeyCode::Char('q'))
                     {
                         return Ok(true);
                     }
@@ -526,6 +549,60 @@ impl App {
         } else {
             result
         }
+    }
+
+    fn switcher_key(&mut self, key: crossterm::event::KeyEvent, fits: bool) -> Option<Action> {
+        let switcher = self.switcher.as_mut()?;
+        match key.code {
+            KeyCode::Esc if switcher.searching => switcher.searching = false,
+            KeyCode::Esc => return Some(Action::Quit),
+            _ if !fits => {}
+            KeyCode::Enter => {
+                return self
+                    .current_live()
+                    .map(|window| Action::Visit(window.id.clone()))
+                    .or_else(|| {
+                        self.current()
+                            .cloned()
+                            .map(|session| Action::Launch(Launch::Resume(session)))
+                    });
+            }
+            code if switcher.searching => {
+                match code {
+                    KeyCode::Backspace if !switcher.query.is_empty() => {
+                        switcher.query.pop();
+                    }
+                    KeyCode::Char(ch)
+                        if !ch.is_control()
+                            && !key
+                                .modifiers
+                                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                            && switcher.query.len() < 1024 =>
+                    {
+                        switcher.query.push(ch)
+                    }
+                    _ => return None,
+                }
+                self.restore = self.selection();
+                self.selected = 0;
+                self.top = 0;
+                self.rebuild_rows();
+                self.restore = None;
+            }
+            _ if !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                match key.code {
+                    KeyCode::Char('/') => switcher.searching = true,
+                    KeyCode::Char('j') => self.move_to(self.selected + 1),
+                    KeyCode::Char('k') => self.move_to(self.selected.saturating_sub(1)),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        None
     }
 
     fn run(
@@ -594,17 +671,18 @@ impl App {
             };
             dirty = true;
             let size = terminal.size()?;
-            let fits = ui::fits(size.width, size.height, self.sidebar.is_some());
-            let page = size.height.saturating_sub(5);
-            if self.sidebar.is_some()
-                && key.modifiers == KeyModifiers::CONTROL
-                && key.code == KeyCode::Char('q')
-            {
-                if self.pending.is_none() {
+            let fits = ui::fits(size.width, size.height, self.switcher.is_some());
+            if self.switcher.is_some() {
+                if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('q') {
                     return Ok(Action::Visit(manager.picker().into()));
+                }
+                self.status.clear();
+                if let Some(action) = self.switcher_key(key, fits) {
+                    return Ok(action);
                 }
                 continue;
             }
+            let page = size.height.saturating_sub(5);
             if key.code != KeyCode::Char('g') {
                 self.pending_g = false;
             }
@@ -702,11 +780,7 @@ impl App {
                 }
                 continue;
             }
-            if matches!(key.code, KeyCode::Esc | KeyCode::Char('q'))
-                || (self.sidebar.is_some()
-                    && key.code == KeyCode::Char('s')
-                    && key.modifiers == KeyModifiers::CONTROL)
-            {
+            if matches!(key.code, KeyCode::Esc | KeyCode::Char('q')) {
                 if self.pending.is_none() {
                     return Ok(Action::Quit);
                 }
@@ -1022,10 +1096,9 @@ fn browse(terminal: &mut DefaultTerminal, root: PathBuf, manager: tmux::Manager)
         app.rebuild_rows();
         let action = app.run(terminal, &catalogue, &mut windows, &pi, &manager)?;
         restore = app.selection();
-        let published = snapshot.as_ref().and_then(|path| {
-            popup::save_snapshot(path, &app.sessions, app.remaining).ok()?;
-            FileKey::read(path.to_path_buf()).ok()
-        });
+        if let Some(path) = &snapshot {
+            let _ = popup::save_snapshot(path, &app.sessions);
+        }
         let result = match action {
             Action::Quit => {
                 discovery = DiscoveryCache::default();
@@ -1040,12 +1113,6 @@ fn browse(terminal: &mut DefaultTerminal, root: PathBuf, manager: tmux::Manager)
             .err()
             .map_or(String::new(), |error| error.to_string());
         revealed = app.revealed;
-        if let Some(path) = &snapshot
-            && let Ok(current) = FileKey::read(path.to_path_buf())
-            && Some(current) != published
-        {
-            revealed.extend(popup::revealed_from_snapshot(path));
-        }
         marked = app.marked;
     }
 }

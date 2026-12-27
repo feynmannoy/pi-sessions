@@ -128,7 +128,7 @@ impl Workspace {
     }
 
     fn draw(&self, frame: &mut Frame, colors: bool) {
-        let area = ui::Drawer::Right.draw(frame, colors);
+        let area = ui::draw_right_drawer(frame, colors);
         let x = area.x + 1;
         let width = area.width.saturating_sub(2);
         if width < 6 || area.height <= FIRST_ROW + 1 {

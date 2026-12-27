@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import time
 
-from pty_regression import Rig, SIDEBAR_READY
+from pty_regression import Rig, SWITCHER_READY
 
 
 def measure():
@@ -24,7 +24,7 @@ def measure():
         _, fd = rig.start()
         rig.see('archive benchmark fixture', 15)
         timings = []
-        sidebar_times = []
+        switcher_times = []
         parent = 'a'
         for i in range(5):
             rig.send('Enter')
@@ -32,8 +32,8 @@ def measure():
             output_start = len(rig.output[fd])
             start = time.monotonic()
             os.write(fd, b'\x13')
-            rig.wait(lambda: SIDEBAR_READY.search(rig.output[fd], output_start))
-            sidebar_times.append(round((time.monotonic() - start) * 1000))
+            rig.wait(lambda: SWITCHER_READY.search(rig.output[fd], output_start))
+            switcher_times.append(round((time.monotonic() - start) * 1000))
             redraws = rig.output[fd].count(b'PI fixture ready')
             os.write(fd, b'\x1b')
             rig.wait(lambda: rig.output[fd].count(b'PI fixture ready') > redraws)
@@ -44,7 +44,7 @@ def measure():
             os.write(fd, b'\x0c')
             rig.see(message, 15)
             timings.append(round((time.monotonic() - start) * 1000))
-        print(f'archive: 30,000 files, sidebar ms={sidebar_times}, median={statistics.median(sidebar_times)}', flush=True)
+        print(f'archive: 30,000 files, switcher ms={switcher_times}, median={statistics.median(switcher_times)}', flush=True)
         print(f'archive: return ms={timings}, median={statistics.median(timings)}', flush=True)
 
     with tempfile.TemporaryDirectory(prefix='pis-perf-', dir='/tmp') as directory, Rig(directory) as rig:

@@ -1,7 +1,7 @@
 mod workspace;
 
 use crate::{
-    Action, App, Index, Selection,
+    Action, App, Index, Previews, Selection, Switcher,
     artifacts::{self, Artifact},
     ops::Pi,
     session::{FileKey, Session},
@@ -35,7 +35,6 @@ use std::{
 #[derive(Default, Deserialize, Serialize)]
 struct Snapshot {
     sessions: Vec<Saved>,
-    remaining: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -73,7 +72,7 @@ impl Saved {
     }
 }
 
-pub(crate) fn save_snapshot(path: &Path, sessions: &[Session], remaining: bool) -> io::Result<()> {
+pub(crate) fn save_snapshot(path: &Path, sessions: &[Session]) -> io::Result<()> {
     let file = tempfile::NamedTempFile::new_in(
         path.parent()
             .ok_or_else(|| io::Error::other("missing snapshot directory"))?,
@@ -83,28 +82,13 @@ pub(crate) fn save_snapshot(path: &Path, sessions: &[Session], remaining: bool) 
         .filter(|session| session.file.path.to_str().is_some() && session.cwd.to_str().is_some())
         .map(Saved::from)
         .collect();
-    serde_json::to_writer(
-        file.as_file(),
-        &Snapshot {
-            sessions,
-            remaining,
-        },
-    )?;
+    serde_json::to_writer(file.as_file(), &Snapshot { sessions })?;
     file.persist(path)?;
     Ok(())
 }
 
 fn read_snapshot(path: &Path) -> Option<Snapshot> {
     serde_json::from_reader(BufReader::new(File::open(path).ok()?)).ok()
-}
-
-pub(crate) fn revealed_from_snapshot(path: &Path) -> impl Iterator<Item = PathBuf> {
-    read_snapshot(path)
-        .into_iter()
-        .flat_map(|snapshot| snapshot.sessions)
-        .map(Saved::into_session)
-        .filter(|session| !session.file.recent())
-        .map(|session| session.file.path)
 }
 
 pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> io::Result<()> {
@@ -183,12 +167,15 @@ fn hop(
             Default::default(),
         )
     });
-    let mut app = App::new(index, None, manager.running()?);
-    app.sidebar = Some(root.clone());
+    let mut app = App::new(
+        index,
+        Some(Previews::new(Default::default())),
+        manager.running()?,
+    );
+    app.switcher = Some(Switcher::default());
     app.restore = Some(Selection::Window(origin));
     if let Some(snapshot) = snapshot {
         app.loading = false;
-        app.remaining = snapshot.remaining;
         app.sessions = snapshot
             .sessions
             .into_iter()
@@ -212,13 +199,6 @@ fn hop(
             Ok(()) => break,
             Err(error) => app.status = error.to_string(),
         }
-    }
-    // Do not publish an interrupted initial batch or rewrite an unchanged snapshot.
-    if !app.loading
-        && !cache_path.as_os_str().is_empty()
-        && (app.index.is_some() || app.history_changed)
-    {
-        let _ = save_snapshot(&cache_path, &app.sessions, app.remaining);
     }
     Ok(())
 }

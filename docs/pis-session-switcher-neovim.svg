@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="724" viewBox="0 0 1024 724" role="img" aria-labelledby="title desc">
+  <title id="title">pis · Neovim 式会话切换器</title>
+  <desc id="desc">搜索在左上，结果在左下，预览在右侧通高。上例展示默认聚焦结果列表，下例展示按斜杠后聚焦标题搜索。</desc>
+  <style>
+    text{font:13px Menlo,Consolas,"PingFang SC",monospace;fill:#e2e9ee}
+    .title{font:700 23px system-ui,"PingFang SC",sans-serif}
+    .heading{font:650 15px system-ui,"PingFang SC",sans-serif}
+    .note{font:13px system-ui,"PingFang SC",sans-serif;fill:#a7b2bf}
+    .sub{fill:#a7b2bf}.accent{fill:#b8cee4}.done{fill:#a8d8c9}.wait{fill:#f4d69c}
+    .strong{font-weight:700}.frame{fill:#1c242e;stroke:#5c6773}.active{stroke:#a3b9cf}
+    .preview{fill:#15191f;stroke:#56616d}.cap{text-anchor:middle}.end{text-anchor:end}
+  </style>
+  <rect width="1024" height="724" fill="#101419"/>
+  <text x="24" y="38" class="title">Ctrl+s · Neovim 式会话切换器</text>
+  <text x="24" y="65" class="note">左上搜索、左下结果，右侧通高预览。沿用外层管理器的灰蓝底色；浅蓝边框标出当前键盘焦点。</text>
+
+  <text x="24" y="107" class="heading">刚打开 · 焦点在左下结果</text>
+  <text x="1000" y="107" class="note end">搜索框没有光标，直接用 j / k 移动</text>
+  <rect x="24.5" y="120.5" width="975" height="244" rx="6" fill="#15191f" stroke="#414b57"/>
+  <rect x="38.5" y="138.5" width="407" height="47" rx="5" class="frame"/>
+  <rect x="174" y="131" width="136" height="16" fill="#1c242e"/>
+  <text x="242" y="144" class="cap sub">Search sessions</text>
+  <text x="52" y="168"><tspan class="accent">/</tspan><tspan dx="9" class="sub">Search by title…</tspan></text>
+  <text x="433" y="168" class="end sub">4 / 4</text>
+  <rect x="38.5" y="201.5" width="407" height="126" rx="5" class="frame active"/>
+  <rect x="202" y="194" width="80" height="16" fill="#1c242e"/>
+  <text x="242" y="207" class="cap accent strong">Results</text>
+  <rect x="45" y="215" width="394" height="23" rx="2" fill="#2d3b4b"/>
+  <text x="53" y="231"><tspan class="accent">›</tspan><tspan dx="22">Fix flaky tests</tspan></text>
+  <text x="66" y="255"><tspan class="wait">◐</tspan><tspan dx="9">Fix streaming reconnect</tspan></text>
+  <text x="66" y="279"><tspan class="done">✓</tspan><tspan dx="9">Add OAuth callback</tspan></text>
+  <text x="83" y="303">Stream log refactor</text>
+  <rect x="457.5" y="138.5" width="528" height="189" rx="5" class="preview"/>
+  <rect x="680" y="131" width="84" height="16" fill="#15191f"/>
+  <text x="722" y="144" class="cap sub">Preview</text>
+  <text x="474" y="172" class="strong accent">Fix flaky tests</text>
+  <text x="474" y="194" class="sub">~/work/runner</text>
+  <text x="474" y="233" class="sub">Last message</text>
+  <text x="474" y="256">The fixture now waits for teardown.</text>
+  <text x="39" y="350" class="sub">/ Search · j/k Browse · Enter Switch · Esc Close</text>
+
+  <text x="24" y="405" class="heading">按 / 后 · 焦点在左上搜索</text>
+  <text x="1000" y="405" class="note end">只匹配标题；结果与右侧预览随输入更新</text>
+  <rect x="24.5" y="418.5" width="975" height="244" rx="6" fill="#15191f" stroke="#414b57"/>
+  <rect x="38.5" y="436.5" width="407" height="47" rx="5" class="frame active"/>
+  <rect x="174" y="429" width="136" height="16" fill="#1c242e"/>
+  <text x="242" y="442" class="cap accent strong">Search sessions</text>
+  <text x="52" y="466"><tspan class="accent">/</tspan><tspan dx="9">stream</tspan></text>
+  <path d="M118.5 453V470" stroke="#b8cee4" stroke-width="1.5"/>
+  <text x="433" y="466" class="end sub">2 / 4</text>
+  <rect x="38.5" y="499.5" width="407" height="126" rx="5" class="frame"/>
+  <rect x="202" y="492" width="80" height="16" fill="#1c242e"/>
+  <text x="242" y="505" class="cap sub">Results</text>
+  <rect x="45" y="513" width="394" height="23" rx="2" fill="#283442"/>
+  <text x="53" y="529"><tspan class="accent">›</tspan><tspan dx="5" class="wait">◐</tspan><tspan dx="9">Fix </tspan><tspan class="accent strong">stream</tspan><tspan>ing reconnect</tspan></text>
+  <text x="83" y="553"><tspan class="accent strong">Stream</tspan><tspan> log refactor</tspan></text>
+  <rect x="457.5" y="436.5" width="528" height="189" rx="5" class="preview"/>
+  <rect x="680" y="429" width="84" height="16" fill="#15191f"/>
+  <text x="722" y="442" class="cap sub">Preview</text>
+  <text x="474" y="470" class="strong accent">Fix streaming reconnect</text>
+  <text x="474" y="492" class="sub">~/work/api</text>
+  <text x="474" y="531" class="sub">Last message</text>
+  <text x="474" y="554">Retry works locally. Need a regression test.</text>
+  <text x="39" y="648" class="sub">Enter Switch · Esc Back to Results</text>
+  <text x="24" y="697" class="note">搜索时按 Esc：保留筛选词和结果，焦点回到列表。列表里按 Esc：直接关闭切换器。</text>
+</svg>

@@ -70,7 +70,7 @@ const FORMAT: &str = "#{session_id}\t#{window_id}";
 const ROOT_OPTION: &str = "@pis-root";
 const PICKER_ROOT_OPTION: &str = "@pis-picker-root";
 const PICKER_OPTION: &str = "@pis-picker";
-const PICKER_UI: &str = "4";
+const PICKER_UI: &str = "5";
 const START_TIMEOUT: Duration = Duration::from_secs(12);
 
 fn without_newline(bytes: &[u8]) -> &[u8] {
@@ -332,22 +332,19 @@ fn bind_popups() -> io::Result<()> {
         }
         _ => String::new(),
     };
-    for (key, mode, context, side) in [
+    for (key, mode, context) in [
         (
             "C-s",
             "hop",
             "#{q:session_id} #{q:@pis-picker} #{q:window_id} #{q:@pis-root} #{q:@pis-hop-cache}",
-            Some("0"),
         ),
-        ("C-e", "workspace", "#{q:pane_id}", Some("R")),
-        ("C-o", "artifacts", "#{q:pane_id}", None),
+        ("C-e", "workspace", "#{q:pane_id}"),
+        ("C-o", "artifacts", "#{q:pane_id}"),
     ] {
-        let (setup, geometry) = match side {
-            Some(x) => (
-                side_width.as_str(),
-                format!("-B -w \"$n\" -h 100% -x {x} -y 0"),
-            ),
-            None => ("", format!("-w 58 -h 13 -x C -y C {style}")),
+        let (setup, geometry) = match mode {
+            "hop" => ("", "-B -w 86% -h 80% -x C -y C".into()),
+            "workspace" => (side_width.as_str(), "-B -w \"$n\" -h 100% -x R -y 0".into()),
+            _ => ("", format!("-w 58 -h 13 -x C -y C {style}")),
         };
         // run-shell expands the keypress context before invoking display-popup.
         let job = format!(

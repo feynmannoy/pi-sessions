@@ -34,33 +34,12 @@ impl Index {
         cache: IndexCache,
         discovery: DiscoveryCache,
     ) -> Self {
-        Self::start(root, revealed, cache, discovery, HashSet::new())
-    }
-
-    pub fn excluding(root: PathBuf, known: HashSet<PathBuf>) -> Self {
-        Self::start(
-            root,
-            HashSet::new(),
-            Default::default(),
-            Default::default(),
-            known,
-        )
-    }
-
-    fn start(
-        root: PathBuf,
-        revealed: HashSet<PathBuf>,
-        cache: IndexCache,
-        discovery: DiscoveryCache,
-        known: HashSet<PathBuf>,
-    ) -> Self {
         let (next, requests) = mpsc::channel();
         let (results, batches) = mpsc::sync_channel(2);
         thread::spawn(move || {
             let files = discovery.lock().unwrap().files(&root, &revealed);
             let (initial, older): (Vec<_>, Vec<_>) = files
                 .into_iter()
-                .filter(|file| !known.contains(&file.path))
                 .partition(|file| file.recent() || revealed.contains(&file.path));
             let mut initial = initial.into_iter().peekable();
             let mut older = older.into_iter().peekable();
