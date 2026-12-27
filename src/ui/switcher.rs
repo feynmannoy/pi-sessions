@@ -338,7 +338,7 @@ fn footer_hint(width: u16, searching: bool, can_switch: bool) -> &'static str {
         (false, true) => fit_hint(
             width,
             &[
-                "/ Search · j/k Browse · Enter Switch · Esc Close",
+                "/ Search · ↑/↓ or j/k Browse · Enter Switch · Esc Close",
                 "/ Search · Enter Switch · Esc Close",
                 "Enter Switch · Esc Close",
                 "Esc Close",
@@ -498,7 +498,10 @@ mod tests {
     #[test]
     fn footer_drops_whole_hints_and_preserves_escape() {
         for (width, expected) in [
-            (48, "/ Search · j/k Browse · Enter Switch · Esc Close"),
+            (
+                55,
+                "/ Search · ↑/↓ or j/k Browse · Enter Switch · Esc Close",
+            ),
             (40, "/ Search · Enter Switch · Esc Close"),
             (24, "Enter Switch · Esc Close"),
             (20, "Esc Close"),

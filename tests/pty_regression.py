@@ -339,6 +339,7 @@ class Regression(unittest.TestCase):
             second = rig.session('Beta jk', 'second.jsonl')
             rig.append(origin, 'b', 'a', 'body-only-marker in the latest message')
             rig.append(first, 'b', 'a', 'first matching preview')
+            rig.append(second, 'b', 'a', 'second matching preview')
             now = time.time()
             for i, path in enumerate((origin, first, second)):
                 os.utime(path, (now - i, now - i))
@@ -374,6 +375,12 @@ class Regression(unittest.TestCase):
             start = len(rig.output[fd])
             os.write(fd, b'\x1b')
             rig.wait(lambda: b'\x1b[?25l' in rig.output[fd][start:])
+            start = len(rig.output[fd])
+            os.write(fd, b'\x1b[B')  # Down
+            rig.wait(lambda: b'second matching preview' in rig.output[fd][start:])
+            start = len(rig.output[fd])
+            os.write(fd, b'\x1b[A')  # Up
+            rig.wait(lambda: b'first matching preview' in rig.output[fd][start:])
             os.write(fd, b'jkj\r')
             rig.wait(lambda: rig.tmux('display-message', '-p', '-t', 'pis:', '#{pane_id}').strip() != pane)
             self.assertIn(str(second), (rig.root / 'pi-args').read_text().splitlines())

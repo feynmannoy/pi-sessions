@@ -595,8 +595,10 @@ impl App {
             {
                 match key.code {
                     KeyCode::Char('/') => switcher.searching = true,
-                    KeyCode::Char('j') => self.move_to(self.selected + 1),
-                    KeyCode::Char('k') => self.move_to(self.selected.saturating_sub(1)),
+                    KeyCode::Down | KeyCode::Char('j') => self.move_to(self.selected + 1),
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        self.move_to(self.selected.saturating_sub(1))
+                    }
                     _ => {}
                 }
             }
