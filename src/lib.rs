@@ -1000,6 +1000,13 @@ fn run(program: &str) -> io::Result<()> {
         ratatui::restore();
         return result;
     }
+    if args
+        .next_if(|arg| arg == "--pis-record-artifacts")
+        .is_some()
+    {
+        let pane = std::env::var("TMUX_PANE").map_err(io::Error::other)?;
+        return artifacts::record(&pane, &std::env::current_dir()?);
+    }
     if args.next_if(|arg| arg == "--pis-add").is_some() {
         let pane = std::env::var("TMUX_PANE").map_err(io::Error::other)?;
         let cwd = std::env::current_dir()?;

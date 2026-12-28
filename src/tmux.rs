@@ -380,6 +380,14 @@ pub(crate) fn pane_path(pane: &str, format: &str) -> io::Result<PathBuf> {
         .map(|bytes| path_from_bytes(without_newline(&bytes)))
 }
 
+pub(crate) fn append_artifacts(pane: &str, batch: &str) -> io::Result<()> {
+    run(&["set-option", "-wa", "-t", pane, "@pis-artifacts", batch]).map(|_| ())
+}
+
+pub(crate) fn artifact_cache(pane: &str) -> io::Result<String> {
+    run(&["show-options", "-wqv", "-t", pane, "@pis-artifacts"])
+}
+
 pub(crate) fn back_to_picker(pane: &str) -> io::Result<()> {
     let manager = Manager::for_popup(pane)?;
     run(&["select-window", "-t", manager.picker()])?;

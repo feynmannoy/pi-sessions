@@ -42,6 +42,7 @@ export default function (pi: ExtensionAPI) {
 			await publishName(pi.getSessionName());
 			if (event.reason !== "reload") {
 				await pi.exec("tmux", ["set-option", "-wu", "-t", pane, "@pis-state"]);
+				await pi.exec("tmux", ["set-option", "-wu", "-t", pane, "@pis-artifacts"]);
 			}
 		});
 		pi.on("session_info_changed", async event => { await publishName(event.name); });
@@ -59,6 +60,9 @@ export default function (pi: ExtensionAPI) {
 				return;
 			}
 			nameSession(ctx);
+			if (executable) {
+				await pi.exec(executable, ["--pis-record-artifacts"], { cwd: ctx.cwd });
+			}
 			// Mark only if this window isn't being viewed, including detached sessions.
 			await pi.exec("tmux", ["if-shell", "-F", "-t", pane,
 				"#{?window_active,#{?session_attached,0,1},1}",

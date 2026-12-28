@@ -204,16 +204,11 @@ fn hop(
 }
 
 fn artifact_list(terminal: &mut DefaultTerminal, pane: &str) -> io::Result<()> {
-    let path = tmux::pane_path(pane, "#{@pis-file}")?;
     let mut status = String::new();
-    let targets = if path.as_os_str().is_empty() {
+    let targets = artifacts::cached(pane).unwrap_or_else(|error| {
+        status = error.to_string();
         vec![]
-    } else {
-        artifacts::read(&path, &std::env::current_dir()?).unwrap_or_else(|error| {
-            status = error.to_string();
-            vec![]
-        })
-    };
+    });
     execute!(io::stdout(), EnableMouseCapture)?;
     let result = artifact_events(terminal, &targets, status, pane);
     let _ = execute!(io::stdout(), DisableMouseCapture);
@@ -316,7 +311,7 @@ fn draw_artifacts(
     let summary = if targets.is_empty() {
         String::new()
     } else {
-        format!("Last reply · {}", targets.len())
+        format!("This session · {}", targets.len())
     };
     let summary_width = unicode_width::UnicodeWidthStr::width(summary.as_str()) as u16;
     line(frame, 0, Line::styled("Artifacts", strong));
@@ -375,7 +370,7 @@ fn draw_artifacts(
     }
     if targets.is_empty() {
         frame.render_widget(
-            Paragraph::new("No artifacts in the last reply.")
+            Paragraph::new("No artifacts collected yet.")
                 .style(quiet)
                 .wrap(Wrap { trim: true }),
             Rect::new(1, ARTIFACT_START, width, footer - ARTIFACT_START),

@@ -132,6 +132,17 @@ for path do mv "$path" "$PIS_TEST_ROOT/trashed.jsonl" || exit 1; done
                                    'message': {'role': 'user', 'content': text}}) + '\n')
 
 
+    def reply(self, path, pane, entry, parent, text):
+        with path.open('a') as file:
+            file.write(json.dumps({'type': 'message', 'id': entry, 'parentId': parent,
+                                   'message': {'role': 'assistant', 'stopReason': 'stop', 'content': text}}) + '\n')
+        self.record_artifacts(pane)
+
+    def record_artifacts(self, pane):
+        subprocess.run([BINARY, '--pis-record-artifacts'], cwd=self.root / 'a',
+                       env={**self.env, 'TMUX_PANE': pane}, check=True)
+
+
 class Regression(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory(prefix='pis-test-', dir='/tmp')
@@ -228,6 +239,7 @@ class Regression(unittest.TestCase):
             rig.see('PI fixture ready')
             pane = rig.tmux('display-message', '-p', '-t', 'pis:', '#{pane_id}').strip()
             rig.tmux('set-option', '-w', '-t', pane, '@pis-file', str(path))
+            rig.record_artifacts(pane)
 
             popup_start = len(rig.output[fd])
             os.write(fd, b'\x0f')
@@ -274,6 +286,50 @@ class Regression(unittest.TestCase):
             self.assertIsNone(client.poll())
             self.assertEqual(rig.tmux('display-message', '-p', '-t', pane, '#{pane_id}').strip(), pane)
 
+    def test_artifacts_accumulate_only_while_running(self):
+        with Rig(self.directory.name) as rig:
+            (rig.root / 'ready').touch()
+            path = rig.session('artifact lifecycle fixture')
+            _, fd = rig.start()
+            rig.see('artifact lifecycle fixture')
+            rig.send('Enter')
+            rig.see('PI fixture ready')
+            pane = rig.tmux('display-message', '-p', '-t', 'pis:', '#{pane_id}').strip()
+            rig.tmux('set-option', '-w', '-t', pane, '@pis-file', str(path))
+            rig.reply(path, pane, 'b', 'a', '[Original](https://example.org/first) [Kept](https://example.org/kept)')
+            rig.append(path, 'c', 'b', 'continue the conversation')
+            rig.reply(path, pane, 'd', 'c', '[New](https://example.org/latest) [Updated](https://example.org/first)')
+            rig.append(path, 'e', 'd', 'what else?')
+            rig.reply(path, pane, 'f', 'e', 'No new artifacts.')
+            rig.append(path, 'g', 'f', 'one more question')
+            rig.tmux('set-option', '-w', '-t', pane, '@pis-state', 'working')
+
+            os.write(fd, b'\x0c')
+            rig.see('Running')
+            rig.tmux('select-window', '-t', pane)
+            rig.see('PI fixture ready')
+            start = len(rig.output[fd])
+            os.write(fd, b'\x0f')
+            latest, first, kept = (b'https://example.org/' + name for name in (b'latest', b'first', b'kept'))
+            rig.wait(lambda: all(url in rig.output[fd][start:] for url in (latest, first, kept)))
+            shown = rig.output[fd][start:]
+            self.assertLess(shown.index(latest), shown.index(first))
+            self.assertLess(shown.index(first), shown.index(kept))
+            self.assertEqual(shown.count(first), 1)
+            self.assertIn(b'Updated', shown)
+            rig.tmux('display-popup', '-C')
+            rig.tmux('kill-pane', '-t', pane)
+            rig.tmux('select-window', '-t', 'pis:sessions')
+            rig.wait(lambda: 'Running' not in rig.screen() and 'artifact lifecycle fixture' in rig.screen())
+            rig.send('Enter')
+            rig.see('PI fixture ready')
+            reopened = rig.tmux('display-message', '-p', '-t', 'pis:', '#{pane_id}').strip()
+            rig.tmux('set-option', '-w', '-t', reopened, '@pis-file', str(path))
+            start = len(rig.output[fd])
+            os.write(fd, b'\x0f')
+            rig.wait(lambda: b'No artifacts collected yet.' in rig.output[fd][start:])
+            self.assertNotIn(first, rig.output[fd][start:])
+
     def test_artifacts_empty_has_no_open_action(self):
         with Rig(self.directory.name) as rig:
             (rig.root / 'ready').touch()
@@ -284,7 +340,7 @@ class Regression(unittest.TestCase):
             rig.see('PI fixture ready')
             start = len(rig.output[fd])
             os.write(fd, b'\x0f')
-            rig.wait(lambda: b'No artifacts in the last reply.' in rig.output[fd][start:])
+            rig.wait(lambda: b'No artifacts collected yet.' in rig.output[fd][start:])
             rig.wait(lambda: ARTIFACT_BORDER.search(rig.output[fd], start))
             rig.wait(lambda: ARTIFACT_BOTTOM.search(rig.output[fd], start))
             self.assertNotIn(b'Enter Open', rig.output[fd][start:])

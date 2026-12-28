@@ -1,4 +1,5 @@
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::HashSet,
@@ -12,12 +13,13 @@ const TAIL: u64 = 256 * 1024;
 const HEADER: u64 = 8 * 1024;
 const ITEMS: usize = 64;
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub(crate) enum Target {
     File(PathBuf),
     Url(String),
 }
 
+#[derive(Deserialize, Serialize)]
 pub(crate) struct Artifact {
     pub target: Target,
     pub title: String,
@@ -114,7 +116,7 @@ impl Target {
     }
 }
 
-// The newest user message is a hard boundary: an unfinished turn cannot show older links.
+// Only harvest the current turn; an unfinished turn must not re-record an older reply.
 // Only a final assistant message qualifies, never a tool result or an intermediate tool call.
 fn latest(data: &[u8]) -> Option<Value> {
     for line in data.rsplit(|&b| b == b'\n') {
@@ -255,7 +257,35 @@ fn extract(message: &Value, cwd: &Path) -> Vec<Artifact> {
     out
 }
 
-pub(crate) fn read(path: &Path, fallback: &Path) -> io::Result<Vec<Artifact>> {
+pub(crate) fn record(pane: &str, cwd: &Path) -> io::Result<()> {
+    let path = crate::tmux::pane_path(pane, "#{@pis-file}")?;
+    if !path.as_os_str().is_empty() {
+        let items = read_latest(&path, cwd)?;
+        if !items.is_empty() {
+            let mut batch = serde_json::to_string(&items)?;
+            batch.push('\n');
+            crate::tmux::append_artifacts(pane, &batch)?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn cached(pane: &str) -> io::Result<Vec<Artifact>> {
+    Ok(decode_cache(&crate::tmux::artifact_cache(pane)?))
+}
+
+fn decode_cache(cache: &str) -> Vec<Artifact> {
+    let mut seen = HashSet::new();
+    cache
+        .lines()
+        .rev()
+        .filter_map(|batch| serde_json::from_str::<Vec<Artifact>>(batch).ok())
+        .flatten()
+        .filter(|item| seen.insert(item.target.clone()))
+        .collect()
+}
+
+fn read_latest(path: &Path, fallback: &Path) -> io::Result<Vec<Artifact>> {
     let mut file = File::open(path)?;
     let size = file.metadata()?.len();
     let offset = size.saturating_sub(TAIL);
@@ -349,7 +379,7 @@ mod tests {
             // Sparse prefix: even a huge prior entry cannot grow the reading budget.
             file.seek(SeekFrom::Start(megabytes * 1024 * 1024)).unwrap();
             writeln!(file, "\n{older}\n{tools}\n{data}").unwrap();
-            let items = read(file.path(), Path::new("/fallback")).unwrap();
+            let items = read_latest(file.path(), Path::new("/fallback")).unwrap();
             assert_eq!(
                 (&items[1].title[..], &items[1].kind[..]),
                 ("Preview", "Web")
@@ -372,7 +402,7 @@ mod tests {
             )
             .unwrap();
             assert!(
-                read(file.path(), Path::new("/fallback"))
+                read_latest(file.path(), Path::new("/fallback"))
                     .unwrap()
                     .is_empty()
             );
