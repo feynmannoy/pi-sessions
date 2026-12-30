@@ -222,7 +222,7 @@ class Regression(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             records = [json.loads(line).get('message', {}) for line in path.read_text().splitlines()]
             self.assertEqual([m.get('content') for m in records if m.get('role') == 'user'],
-                             ['bridge-roundtrip', 'from-terminal', 'from-chrome'])
+                             ['bridge-roundtrip', 'from-terminal', 'from-chrome', 'abort-web-round'])
             self.assertIn('Pi fixture reply: from-chrome', rig.tmux('capture-pane', '-p', '-t', window))
             self.assertEqual(rig.tmux('list-windows', '-t', 'pis', '-F', '#{@pis-managed}').splitlines().count('1'), 2)
             launches = (rig.root / 'web-launches').read_text().splitlines()

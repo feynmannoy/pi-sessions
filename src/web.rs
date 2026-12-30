@@ -154,7 +154,18 @@ struct Tool {
     state: String,
 }
 
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct Usage {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    total: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cache: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    context: Option<f64>,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Snapshot {
     session: String,
     #[serde(default, skip_serializing)]
@@ -168,6 +179,14 @@ struct Snapshot {
     items: Vec<Item>,
     status: String,
     partial: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    partial_progress: String,
+    #[serde(default)]
+    round: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    thinking_seconds: Option<u64>,
+    #[serde(default)]
+    usage: Usage,
 }
 
 #[derive(Default)]
@@ -186,6 +205,9 @@ enum Operation {
     },
     Rename {
         name: String,
+    },
+    Abort {
+        round: u64,
     },
 }
 
@@ -206,6 +228,7 @@ fn router(hub: Arc<Hub>, security: Security, lan: Option<Router>) -> Router {
     let app = Router::new()
         .route("/api/windows/{window}", get(window))
         .route("/api/windows/{window}/prompt", post(prompt))
+        .route("/api/windows/{window}/abort", post(abort))
         .route("/api/windows", get(windows))
         .with_state(hub);
     let app = app.merge(lan.unwrap_or_else(|| {
@@ -377,6 +400,27 @@ async fn prompt(
             text: prompt_text(&input.text)?,
             file: None,
         },
+    )
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct AbortInput {
+    session: String,
+    round: u64,
+}
+
+async fn abort(
+    State(hub): State<Arc<Hub>>,
+    RoutePath(window): RoutePath<u64>,
+    Json(input): Json<AbortInput>,
+) -> Result<StatusCode, Rejected> {
+    perform(
+        &hub,
+        window,
+        input.session,
+        Operation::Abort { round: input.round },
     )
     .await?;
     Ok(StatusCode::NO_CONTENT)

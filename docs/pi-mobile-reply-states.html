@@ -1,0 +1,483 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>pis · 手机端回复原型</title>
+<style>
+:root{font:16px/1.55 system-ui,-apple-system,sans-serif;color:#1b293a;background:#f0f4f8;--paper:#fbfcfe;--muted:#536478;--line:#dce4ed;--soft:#edf3fb;--blue:#244f92;--green:#21634c;--red:#973b30;--amber:#765020;--mono:ui-monospace,SFMono-Regular,monospace}
+*{box-sizing:border-box}body,h1,h2,h3,p,dl,dd{margin:0}[hidden]{display:none!important}button,select{font:inherit;color:inherit}button,select,summary{cursor:pointer}button:disabled{cursor:default}button,select{min-height:44px;border:1px solid var(--line);border-radius:10px;background:white}button{padding:0 12px;font-size:.875rem;font-weight:650}button:hover:not(:disabled),summary:hover{background:var(--soft)}button.primary{background:var(--blue);color:white;border-color:transparent}button.primary:hover:not(:disabled){background:#193c72}button:disabled{color:var(--muted);background:#f0f4f8}select{width:100%;padding:0 8px;font-size:.875rem}button:focus-visible,summary:focus-visible,select:focus-visible,.thread:focus-visible{outline:2px solid #3b68a9;outline-offset:2px}::selection{background:#d8e7ff}code,pre{font-family:var(--mono);overflow-wrap:anywhere}svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.demo{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,460px);align-items:start;gap:44px;max-width:850px;margin:auto;padding:44px 24px}.controls h1{font-size:clamp(1.25rem,3vw,1.65rem);line-height:1.25;letter-spacing:-.02em}.controls>p{margin:8px 0 20px}.muted{color:var(--muted);font-size:.8125rem}.pickers{display:grid;gap:8px}.pickers label{display:grid;gap:4px;color:var(--muted);font-size:.8125rem}.actions{display:flex;gap:8px;margin-top:10px}.actions button{flex:1}.guide{margin-top:24px;border-top:1px solid var(--line);padding-top:14px}.guide p+p{margin-top:8px}
+.phone{display:flex;flex-direction:column;height:min(740px,calc(100dvh - 88px));min-height:420px;min-width:0;overflow:hidden;border:1px solid #cedae7;border-radius:16px;background:var(--paper)}.bar{display:flex;align-items:center;gap:10px;padding:12px 16px;border-bottom:1px solid var(--line);background:white}.mark{display:grid;place-items:center;width:36px;height:36px;flex:none;border-radius:10px;background:#214879;color:white}.bar h2{font-size:1rem;line-height:1.35}.bar-path{font:.75rem/1.5 var(--mono);color:var(--muted)}.connection{margin-left:auto;display:flex;align-items:center;gap:6px;color:var(--green);font-size:.75rem;white-space:nowrap}.connection::before{content:'';width:6px;height:6px;border-radius:50%;background:currentColor}.connection[data-offline]{color:var(--amber)}
+.thread{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:18px clamp(14px,4vw,22px) 24px}.mine{display:grid;justify-items:end;margin-bottom:20px}.byline{color:var(--muted);font-size:.75rem;font-weight:650;margin-bottom:5px}.mine p{max-width:88%;background:#e6eefb;border-radius:12px 12px 4px 12px;padding:8px 12px;font-size:.9375rem}.reply-slot{min-height:29px}.phase{display:flex;align-items:center;gap:8px;padding:2px 0;font-size:.875rem;color:var(--blue)}.phase[data-tone=quiet]{color:var(--muted)}.phase[data-tone=warning]{color:var(--amber)}.spinner{width:14px;height:14px;flex:none;border:2px solid currentColor;border-inline-end-color:transparent;border-radius:50%;animation:spin .85s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}
+.tool{border:1px solid var(--line);border-radius:12px;background:white;margin:0 0 10px}.tool>summary{display:grid;grid-template-columns:30px minmax(0,1fr) auto 12px;align-items:center;gap:8px;min-height:56px;padding:7px 10px;list-style:none;border-radius:11px}.tool[open]>summary{border-radius:11px 11px 0 0}.tool summary::-webkit-details-marker{display:none}.tool-icon{display:grid;place-items:center;width:30px;height:30px;border-radius:8px;background:var(--soft);color:var(--blue)}.tool-icon svg{width:16px;height:16px}.tool-title{display:block;font-weight:650;font-size:.875rem;overflow-wrap:anywhere}.tool-meta{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:.75rem;color:var(--muted)}.tool-state{display:flex;align-items:center;gap:4px;font-size:.75rem;color:var(--muted);white-space:nowrap}.tool-state .spinner{width:11px;height:11px}.tool-state[data-tone=active]{color:var(--blue)}.tool-state[data-tone=done]{color:var(--green)}.tool-state[data-tone=error]{color:var(--red)}.tool-state svg,.chevron{width:14px;height:14px}.chevron{color:var(--muted)}.tool[open]>summary>.chevron{transform:rotate(90deg)}.tool-body{margin:0 10px;padding:9px 0;border-top:1px solid var(--line);font-size:.8125rem}.tool-result{overflow-wrap:anywhere;white-space:pre-line}.tool-result .muted{margin-top:3px}.tool-result a{color:var(--blue);font-weight:650;text-underline-offset:2px}.tool-result a:focus-visible{outline:2px solid var(--blue);outline-offset:3px}.tool-preview{margin-top:7px}.tool-preview-scroll{max-block-size:min(9rem,24dvh);overflow-y:auto;overscroll-behavior-y:contain}.tool-preview-scroll:focus-visible{outline:2px solid var(--blue);outline-offset:-2px;border-radius:4px}.tool-preview-scroll>pre,.tool-preview-scroll>p{margin:0;padding:0;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}.tool-preview .panel-code{border-radius:8px;background:#f0f4f8;padding:6px 9px}.tool-preview .panel-patch{padding:0}.tool-preview pre{background:none}.tool-preview .patch code{display:block;padding:0 9px}.tool-scroll-hint{margin-top:5px;color:var(--muted);font-size:.75rem}.tool-web{margin:0;padding:0 4px;list-style:none}.tool-web>li+li,.tool-web>p+p{margin-top:9px;padding-top:9px;border-top:1px solid var(--line)}.tool-web .source{color:var(--muted);font-size:.75rem;margin:1px 0 3px}.tool-result[data-tone=error]{color:var(--red)}.tool-result[data-tone=active],.tool-result[data-tone=quiet]{color:var(--muted)}.patch .removed{background:#f9e9e6;color:var(--red)}.patch .added{background:#e6f2eb;color:var(--green)}pre{margin:0 0 6px;padding:8px;background:var(--soft);border-radius:8px;font-size:.75rem;white-space:pre-wrap}.answer{font-size:.9375rem;overflow-wrap:anywhere}.answer p+p{margin-top:8px}.answer+.phase:not([hidden]){margin-top:8px}
+.compose{border-top:1px solid var(--line);padding:8px 14px max(9px,env(safe-area-inset-bottom));background:white}.compose-row{display:flex;align-items:center;gap:8px}.prompt{min-width:0;flex:1;padding:9px 10px;border:1px solid #bfcede;border-radius:10px;background:var(--paper);color:var(--muted);font-size:.875rem}.compose button{flex:none}.compose button[data-action=stop]{color:var(--blue);background:var(--soft)}.compose button[data-action=stop]:hover{background:#e3edf9}
+@media(max-width:640px){.demo{display:flex;flex-direction:column;gap:0;min-height:100dvh;padding:0}.controls{width:100%;padding:max(10px,env(safe-area-inset-top)) 14px 10px;border-bottom:1px solid var(--line)}.controls>p{margin:4px 0 8px}.pickers{grid-template-columns:repeat(2,minmax(0,1fr))}.guide{display:none}.phone{width:100%;height:auto;flex:1 1 0;min-height:380px;border:0;border-radius:0}.actions{margin-top:7px}}
+.extra{margin-top:10px}.extra>summary{min-height:44px;display:flex;align-items:center;gap:6px;color:var(--blue);font-size:.8125rem;list-style:none}.extra>summary::-webkit-details-marker{display:none}.extra[open]>summary svg{transform:rotate(90deg)}.bar-copy{flex:1;min-width:0}.bar-copy h2{display:flex}.title-window{display:block;width:100%;min-width:0;text-align:left;padding:0;border:0;border-radius:4px;background:transparent;font:inherit;overflow:hidden;min-height:44px}.title-window:not(.moving):not(.full){white-space:nowrap;text-overflow:ellipsis}.title-window.moving{white-space:nowrap;text-overflow:clip}.title-window.moving .title-ink{display:inline-block;will-change:transform}.title-window.full{overflow-wrap:anywhere;white-space:normal}.list-toggle{padding:0;min-width:44px;color:var(--blue)}.connection{margin-left:0}.list-row{display:grid;grid-template-columns:minmax(0,1fr) 44px;gap:4px;align-items:center;border:1px solid var(--line);border-radius:12px;padding:4px 8px;margin-top:12px;background:white}.row-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;border:0;background:transparent}.row-title.moving,.row-title.full{overflow:visible;overflow-wrap:anywhere}.row-title.moving{overflow:hidden}.row-title.full{white-space:normal}.reveal-row{border:0;display:grid;place-items:center;padding:0;color:var(--blue)}.usage-bar{margin-bottom:8px;padding:0 2px;color:var(--muted);font-size:.75rem;line-height:1.4}.usage-bar dl{display:flex;align-items:center;flex-wrap:wrap;gap:3px 12px;min-height:17px}.usage-bar dl>div,.usage-bar dd{display:flex;align-items:center;gap:5px;white-space:nowrap}.usage-bar dd{font-variant-numeric:tabular-nums;color:#263e5b;font-weight:650}.usage-bar dd[data-pending]{color:var(--muted);font-weight:400}#usage-context{margin-inline-end:auto}#usage-cache{border-inline-start:1px solid var(--line);padding-inline-start:10px}.context-meter{width:21px;height:3px;border-radius:3px;background:#dbe5f1;overflow:hidden}.context-meter::before{content:'';display:block;width:25.2%;height:100%;background:#476fa6;border-radius:inherit}@media(max-width:350px){.usage-bar dl{column-gap:9px}.context-meter{width:16px}#usage-cache{padding-inline-start:7px}}.history-tool[hidden]{display:none}.tool-state{flex-wrap:wrap}.bar .connection{font-size:.6875rem}
+.activity{margin:4px 0 12px;color:var(--muted)}.activity h4{font-size:.75rem;font-weight:650;margin:0 0 4px;padding-inline-start:2px;color:#435165}.activity h4 span{font-weight:400;margin-inline-start:6px;color:var(--muted)}.activity-scroll{max-block-size:min(20rem,46dvh);overflow-y:auto;overscroll-behavior-y:contain;padding:2px}.thread,.activity-scroll,.tool-preview-scroll{scrollbar-width:thin;scrollbar-color:transparent transparent}.thread:focus-visible,.activity-scroll:focus-visible,.tool-preview-scroll:focus-visible,.phone [data-scrolling]{scrollbar-color:#9eb1c8 transparent}@media(hover:hover){.thread:hover:not(:has(.activity-scroll:hover)),.activity-scroll:hover:not(:has(.tool-preview-scroll:hover)),.tool-preview-scroll:hover{scrollbar-color:#aebed1 transparent}}@media(forced-colors:active){.thread,.activity-scroll,.tool-preview-scroll{scrollbar-color:auto}}.activity-scroll:focus-visible{outline:2px solid var(--blue);outline-offset:-2px;border-radius:6px}.activity-track{position:relative}.activity-track:has(> .thinking-stream:not([hidden]), > .tool:not([hidden]), #tool-history:not(:empty))::before{content:'';position:absolute;inset:16px auto 14px 13px;width:1px;background:#d5dee9;pointer-events:none}.activity .tool{border:0;background:transparent;margin:0;position:relative}.activity .tool>summary{grid-template-columns:20px minmax(0,1fr) auto 12px;min-height:44px;padding:4px 3px;gap:7px;border-radius:7px}.activity .tool>summary:hover{background:var(--soft)}.activity .tool-icon{width:20px;height:24px;background:var(--paper);color:#455b74}.activity .tool>summary:hover .tool-icon{background:inherit}.activity .tool-body{margin:0 2px 6px 29px;padding:7px 9px;border:0;border-radius:10px;background:#f1f5fa}.activity .tool-preview .panel-code{background:#e8eff7}.activity .phase{position:relative;font-size:.8125rem;padding:4px 6px}.activity .phase .spinner{background:var(--paper)}.thinking-stream{position:relative;padding:5px 3px 5px 30px;font-size:.875rem;line-height:1.55;overflow-wrap:anywhere;white-space:pre-wrap}.thinking-stream::before{content:'';position:absolute;inset:11px auto auto 8px;box-sizing:content-box;width:5px;height:5px;border:3px solid var(--paper);border-radius:50%;background:#68778b}.thinking-stream[data-streaming]::after{content:'';display:inline-block;width:2px;height:1em;margin-inline-start:3px;background:var(--blue);vertical-align:-.12em}
+@media(prefers-reduced-motion:reduce){.spinner{animation:none}.thinking-stream::after{display:none!important}}
+</style>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" style="position:absolute;width:0;height:0" aria-hidden="true">
+ <symbol id="pi" viewBox="0 0 24 24"><path d="M4 8h16M9 8v4c0 3-1 4-3 5m8-9v7c0 2 3 3 4 0"/></symbol>
+ <symbol id="file" viewBox="0 0 24 24"><path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10zm0 0v7h7M8 14h8m-8 3h6"/></symbol>
+ <symbol id="chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+ <symbol id="check" viewBox="0 0 24 24"><path d="m5 12 5 5L19 7"/></symbol>
+ <symbol id="terminal" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/></symbol>
+ <symbol id="search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/></symbol>
+ <symbol id="patch" viewBox="0 0 24 24"><path d="M4 7h7m-7 5h7m5-2v8m-4-4h8"/></symbol>
+</svg>
+<main class="demo">
+ <section class="controls" aria-labelledby="demo-title">
+  <h1 id="demo-title">Pi 回复 · 状态原型</h1>
+  <p class="muted">模拟对话，不连接 Pi。点「播放一轮」看完整过程。</p>
+  <div class="pickers">
+   <label>情景<select id="scenario"><option value="multi">长思考与连续调用</option><option value="read">读取文件</option><option value="direct">直接回复</option><option value="fail">工具失败</option><option value="offline">断线重连</option><option value="tool">单个工具预览</option></select></label>
+   <label>当前阶段<select id="step"></select></label>
+  </div>
+  <div class="actions"><button class="primary" id="play" type="button">播放一轮</button><button id="next" type="button">下一阶段</button></div>
+  <details class="extra">
+   <summary><svg class="chevron" aria-hidden="true"><use href="#chevron"/></svg>工具、思考和用量预览</summary>
+   <div class="pickers">
+    <label>选择工具<select id="tool-example"></select></label>
+    <label>用量来源<select id="usage-example"><option value="full">上报明细</option><option value="total">仅有总量</option><option value="missing">未上报</option></select></label>
+    <label>思考内容<select id="thinking-example"><option value="stream">模拟文字流</option><option value="none">仅有思考状态</option></select></label>
+   </div>
+  </details>
+  <div class="guide muted"><p>工具行可展开；长输出在卡片内滚动。</p><p>点标题或把指针移上去，可查看超出一行的部分。也可从右上角切换到会话列表。</p></div>
+ </section>
+ <section class="phone" aria-labelledby="chat-title">
+  <header class="bar">
+   <span class="mark"><svg aria-hidden="true"><use href="#pi"/></svg></span>
+   <div class="bar-copy"><h2 id="chat-title"><button class="title-window" id="title-window" type="button"><span class="title-ink">调整手机端回复状态：长思考、工具进度和本轮用量展示</span></button></h2><p class="bar-path">pi-web</p></div>
+   <span class="connection" id="connection">已连接</span>
+   <button class="list-toggle" id="list-toggle" type="button" aria-label="打开会话列表" aria-controls="session-list" aria-expanded="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg></button>
+  </header>
+  <section class="thread" id="session-list" aria-label="会话列表" hidden>
+   <h3>会话列表</h3>
+   <div class="list-row"><button class="row-title title-window" id="row-title" type="button"><span class="title-ink">调整手机端回复状态：长思考、工具进度和本轮用量展示</span></button><button id="reveal-row" class="reveal-row" type="button" aria-label="查看完整标题"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h16M4 12h12M4 17h8m10-5h-2m2 0-2-2m2 2-2 2"/></svg></button></div>
+  </section>
+  <div class="thread" id="thread" tabindex="0" aria-label="对话记录">
+   <article class="mine" aria-label="你的消息"><h3 class="byline">你</h3><p id="prompt-sample">看看手机端的回复状态是怎么展示的。</p></article>
+   <article aria-label="Pi 的回复">
+    <h3 class="byline">Pi</h3>
+    <section class="activity" id="activity" aria-labelledby="activity-title" hidden>
+     <h4 id="activity-title">处理过程<span>模拟演示</span></h4>
+     <div class="activity-scroll" id="activity-scroll">
+      <div class="activity-track">
+       <p class="thinking-stream" id="thinking-lead" hidden></p>
+       <div id="tool-history"></div>
+       <details class="tool" id="tool" hidden>
+        <summary><span class="tool-icon"><svg aria-hidden="true"><use href="#file"/></svg></span><span><span class="tool-title" id="tool-title"></span><span class="tool-meta"></span></span><span class="tool-state" id="tool-state"></span><svg class="chevron" aria-hidden="true"><use href="#chevron"/></svg></summary>
+        <div class="tool-body"><div class="tool-result" id="tool-result"></div></div>
+       </details>
+       <p class="thinking-stream" id="thinking-tail" hidden></p>
+       <p class="phase" id="phase" role="status"><span class="spinner" id="phase-spin" aria-hidden="true"></span><span id="phase-text"></span></p>
+      </div>
+     </div>
+    </section>
+    <div class="reply-slot"><div class="answer" id="answer" hidden><p id="first"></p><p id="second" hidden></p></div></div>
+   </article>
+  </div>
+  <footer class="compose" id="compose">
+   <div class="usage-bar" role="status" aria-label="模型用量">
+    <dl>
+     <div id="usage-context" hidden><dt>上下文</dt><dd title="125.8k / 500k tokens"><span class="context-meter" aria-hidden="true"></span>25%</dd></div>
+     <div><dt>本轮</dt><dd id="usage-total">统计中…</dd></div>
+     <div id="usage-cache" hidden><dt title="缓存读取">缓存</dt><dd>8.2k</dd></div>
+    </dl>
+   </div>
+   <div class="compose-row"><span class="prompt">给 Pi 发消息…</span><button id="compose-action" type="button">停止</button></div>
+  </footer>
+ </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const steps = {
+ waiting:['等待','正在等待 Pi 响应…',850], thinking:['思考中','正在思考…',1500],
+ queued:['工具排队','',950], running:['工具执行中','',1700],
+ done:['工具完成','正在整理结果…',1100], failed:['工具失败','正在继续处理…',1300],
+ stream:['正文生成中','',1850], complete:['回复完成','',0],
+ offline:['连接中断','连接中断，正在重连…',2100], resumed:['连接恢复','连接已恢复，继续接收…',850],
+ stopped:['已停止','已停止回复',0]
+};
+const lead = ['waiting','thinking'];
+const inspect = [...lead,'queued','running','done'];
+const flows = {read:[...inspect,'stream','complete'], direct:[...lead,'stream','complete'], fail:[...lead,'queued','running','failed','stream','complete'], offline:[...inspect,'stream','offline','resumed','complete'], tool:[...inspect,'stream','complete'], multi:[...lead,'long','queued','running','done','queued2','running2','done2','queued3','running3','done3','wrap','stream','complete']};
+steps.long = ['思考文字流','仍在思考…',3400];
+steps.wrap = ['工具后继续思考','正在整理结果…',2250];
+for (const [n,name] of [[2,'编辑文件'],[3,'运行命令']]) {
+ for (const key of ['queued','running','done']) steps[key+n] = [`${name} · ${steps[key][0]}`, ...steps[key].slice(1)];
+}
+const examples = {
+ read:['读取文件','src/web/lan.html','54 行','第 1–54 行，包含对话区和输入区。',{path:'src/web/lan.html',limit:54}],
+ write:['写入文件','docs/reply-notes.md','新建文件','写入 12 行，摘要：记录回复与工具状态。',{path:'docs/reply-notes.md',content:'# 回复状态\n…'}],
+ edit:['编辑文件','src/web/lan.html','1 处修改','将回复状态从输入区移入对话列表。',{path:'src/web/lan.html',oldText:'<p id="status"></p>',newText:'<article id="reply-slot"></article>'}],
+ bash:['运行命令','cargo fmt --check','退出码 0','格式检查通过，无命令输出。',{command:'cargo fmt --check'}],
+ grep:['搜索文件内容','thinking · src/web','2 处匹配','app.js:8 · 状态标签\nworkbench.js:10 · 状态标签',{pattern:'thinking',path:'src/web'}],
+ find:['查找文件','*.html · src/web','2 个文件','src/web/index.html\nsrc/web/lan.html',{pattern:'*.html',path:'src/web'}],
+ ls:['列出目录','src/web','5 个条目','app.js、index.html、lan.html、lan.rs、workbench.js',{path:'src/web'}],
+ codemode:['执行脚本','检查网页文件与测试入口','完成','找到 2 个网页入口和 1 组相关测试。',{code:'// 检查网页入口和测试文件\n…'}],
+ tool_search:['查找工具','网页搜索与正文提取','2 个工具','web_search — 搜索网页\nfetch_content — 提取正文',{query:'网页搜索与正文提取'}],
+ web_search:['搜索网页','Apple HIG · Loading','4 条结果','Apple Human Interface Guidelines',{query:'Apple Loading Human Interface Guidelines'},'https://developer.apple.com/design/human-interface-guidelines/loading'],
+ fetch_content:['读取网页','developer.apple.com','已提取','页面主题：怎样在加载期间反馈进展。',{url:'https://developer.apple.com/design/human-interface-guidelines/loading'},'https://developer.apple.com/design/human-interface-guidelines/loading'],
+ custom:['调用工具','project_check','完成','工作区检查完成；没有其他详情。',{workspace:'pi-web'}]
+};
+$('tool-example').append(...Object.entries(examples).map(([key,[name]])=>new Option(`${name} · ${key}`,key)));
+const copy = {
+ multi:['我把等待提示放进了 Pi 的回复位置：还没写正文时，可以在这里看到思考状态和工具进度。','读取文件、修改页面和检查格式的结果都留在本轮回复里。正文写完后，可以在下面查看本轮 token 和缓存用量。'],
+ tool:['这次工具调用已经完成。','你可以展开上面的工具行查看结果；输出较长时，在卡片内滚动即可。'],
+ read:['现在的回复状态显示在输入框下方。正文一开始生成，就出现在上方的对话列表里。','建议把等待提示放进 Pi 的下一条回复：先显示进度，读完文件后在同一个位置开始写正文。'],
+ direct:['可以让 Pi 在对话里先占一个回复位置。','等正文开始生成，就把等待提示换成正文，不必在输入框下面另开一处。'],
+ fail:['我没能读取示例文件，暂时无法核对当前实现。','你可以确认文件路径，或把相关片段发给我，我再继续检查。']
+};
+const toolCopy = {
+ queued:['等待执行','已排队，尚未开始。','quiet'],
+ running:['执行中','正在执行，尚无可显示的输出。','active'],
+ done:['完成','','done'],
+ failed:['未找到','未找到这个文件。请确认路径。','error'],
+ stopped:['已停止','没有收到工具的最终输出。','quiet']
+};
+const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+let scenario = 'multi', current = 'thinking', playing = false, paused = false, timer, typing, thinkingTimer, toolShown, toolName = 'read', body = ['',''];
+const flow = () => flows[scenario];
+function fillSteps(){
+ $('step').replaceChildren(...[...flow(),'stopped'].map(key=>new Option(steps[key][0],key)));
+}
+function resultNode(tag,text,className=''){
+ return Object.assign(document.createElement(tag),{textContent:text,className});
+}
+function toolPreview(content, style=''){
+ const preview=resultNode('div','','tool-preview');
+ const panel=resultNode('div','',style);
+ const scroll=resultNode('div','','tool-preview-scroll');
+ const hint=resultNode('p','在此区域滚动查看','tool-scroll-hint');
+ hint.hidden=true;
+ scroll.append(content); panel.append(scroll); preview.append(panel,hint);
+ return preview;
+}
+const activityArea=$('activity-scroll');
+const scrollTimers=new WeakMap();
+document.querySelector('.phone').addEventListener('scroll',event=>{
+ const area=event.target;
+ if(!area.matches('.thread,.activity-scroll,.tool-preview-scroll'))return;
+ area.setAttribute('data-scrolling','');
+ clearTimeout(scrollTimers.get(area));
+ scrollTimers.set(area,setTimeout(()=>area.removeAttribute('data-scrolling'),650));
+},{capture:true,passive:true});
+function updateToolScrollRegions(){
+ const activityOverflow=activityArea.clientHeight>0&&activityArea.scrollHeight>activityArea.clientHeight+1;
+ const regions = [...document.querySelectorAll('.tool[open] .tool-preview-scroll')]
+  .filter(area=>area.clientHeight>0)
+  .map(area=>({area,overflow:area.scrollHeight>area.clientHeight+1}));
+ if(activityOverflow){
+  activityArea.tabIndex=0;
+  activityArea.setAttribute('role','region');
+  activityArea.setAttribute('aria-label','处理过程，可滚动');
+ }else for(const attr of ['tabindex','role','aria-label'])activityArea.removeAttribute(attr);
+ for(const {area,overflow} of regions){
+  area.closest('.tool-preview').querySelector('.tool-scroll-hint').hidden=!overflow;
+  if(overflow){
+   const card=area.closest('.tool');
+   area.tabIndex=0;
+   area.setAttribute('role','region');
+   area.setAttribute('aria-label',`${card.querySelector('.tool-title').textContent}的输出，可滚动`);
+  }else{
+   for(const attr of ['tabindex','role','aria-label'])area.removeAttribute(attr);
+  }
+ }
+}
+const progressNotes=[
+ {stage:'long',node:$('thinking-lead'),text:'先检查回复状态现在放在哪里。等待提示要和 Pi 的正文出现在同一个位置，输入框只保留发送操作。接下来读页面、移动占位，再检查格式。'},
+ {stage:'wrap',node:$('thinking-tail'),text:'格式检查通过了。接下来说明等待提示怎么接到正文，以及去哪看工具结果和本轮用量。'}
+];
+function startThinking({node,text}){
+ const chunk=reduced.matches?18:3, interval=reduced.matches?320:55;
+ function append(){
+  const stick=nearBottom(activityArea);
+  const count=Math.min(Math.max(10,node.textContent.length+chunk),text.length);
+  const more=count<text.length;
+  node.textContent=text.slice(0,count);
+  node.toggleAttribute('data-streaming',more);
+  if(stick)activityArea.scrollTop=activityArea.scrollHeight;
+  updateToolScrollRegions();
+  if(!more)clearInterval(thinkingTimer);
+ }
+ thinkingTimer=setInterval(append,interval); append();
+}
+function showProgressNotes(history,keep){
+ for(const note of progressNotes){
+  const {stage,node,text}=note;
+  node.removeAttribute('data-streaming');
+  if(keep)continue;
+  node.hidden=scenario!=='multi'||$('thinking-example').value!=='stream'||!history.includes(stage);
+  node.textContent=node.hidden||current===stage?'':text;
+  if(!node.hidden&&current===stage)startThinking(note);
+ }
+}
+window.addEventListener('resize',updateToolScrollRegions);
+$('thread').addEventListener('toggle',event=>{
+ if(event.target.matches('.tool[open]'))updateToolScrollRegions();
+},true);
+function webOutput(name,href){
+ const source=(title,url)=>Object.assign(resultNode('a',title),{href:url,target:'_blank',rel:'noreferrer'});
+ if(name==='web_search'){
+  const list=resultNode('ul','','tool-web');
+  const samples=[
+   ['Loading','加载反馈适合放在哪里，怎样明确告知用户正在等待什么。',href],
+   ['Progress indicators','区分可确定和不可确定的进度，不猜测完成百分比。','https://developer.apple.com/design/human-interface-guidelines/progress-indicators'],
+   ['Feedback','反馈应贴近触发它的操作，并说明结果或下一步。','https://developer.apple.com/design/human-interface-guidelines/feedback'],
+   ['Accessibility','除了动画和颜色，也用文本说明状态。','https://developer.apple.com/design/human-interface-guidelines/accessibility']
+  ];
+  for(const [title,summary,url] of samples){
+   const item=resultNode('li','');
+   item.append(source(title,url),resultNode('p','developer.apple.com · Apple HIG','source'),resultNode('p',summary));
+   list.append(item);
+  }
+  return {content:list};
+ }
+ const article=resultNode('div','','tool-web');
+ article.append(source('Loading · Apple Human Interface Guidelines',href),resultNode('p','developer.apple.com · 模拟提取摘要','source'));
+ for(const paragraph of [
+  '把等待反馈放在即将更新的内容旁边。用户在同一个位置就能看到等待、变化和结果，不必来回找。',
+  '无法准确估计进度时，明确告诉用户正在执行什么。只在有真实的进度数据时显示百分比。',
+  '对于耗时较长的请求，说明处理仍在继续。状态切换应保留已经显示的内容和用户的阅读位置。',
+  '操作失败时，提示原因与可行的下一步。信息应能通过文字理解，而不是仅靠颜色或动画判断。'
+ ])article.append(resultNode('p',paragraph));
+ return {content:article};
+}
+function toolOutput(name,[,,,description,args,href]){
+ if(name==='read')return {lead:'第 1–54 行 · 节选',style:'panel-code',content:resultNode('pre',`<main id="chat" class="panel" tabindex="0" aria-label="对话记录" hidden>
+  <p class="notice" id="chat-note" hidden></p>
+  <div id="thread"></div>
+</main>
+<footer class="compose" id="composer" hidden>
+  <form id="compose">
+    <textarea id="prompt" rows="1"></textarea>
+    <button id="send">发送</button>
+  </form>
+</footer>
+<dialog id="session-sheet">
+  <h2 id="sheet-title"></h2>
+  <p id="sheet-copy"></p>
+  <form id="session-form">…</form>
+</dialog>
+<script type="module" src="/workbench.js"><\/script>`)};
+ if(name==='edit'){
+  const patch=resultNode('pre','','patch');
+  patch.setAttribute('aria-label','代码差异');
+  patch.append(resultNode('code',`− ${args.oldText}`,'removed'),resultNode('code',`+ ${args.newText}`,'added'));
+  return {lead:description,content:patch,style:'panel-code panel-patch'};
+ }
+ if(name==='bash')return {content:resultNode('pre',`$ ${args.command}`),style:'panel-code',tail:'格式检查通过 · 无输出'};
+ if(href)return webOutput(name,href);
+ if(name==='write')return {lead:description,content:resultNode('pre',args.content),style:'panel-code'};
+ return {content:resultNode('p',description)};
+}
+function renderedTool(key, name = 'read', el = $('tool')){
+ el.hidden = !key;
+ if (!key) return;
+ const example = examples[name];
+ const [action,target,success] = example;
+ const fileAction = {read:'读取',write:'写入',edit:'编辑'}[name];
+ const base = fileAction ? `${fileAction} ${target.split('/').at(-1)}` : action;
+ const title = key==='running' ? `正在${base}` : base;
+ const [fallbackStatus,fallbackResult,tone] = toolCopy[key];
+ const iconName = ['bash','codemode'].includes(name) ? 'terminal' : ['grep','find','web_search','tool_search'].includes(name) ? 'search' : ['write','edit'].includes(name) ? 'patch' : 'file';
+ el.querySelector('.tool-icon use').setAttribute('href',`#${iconName}`);
+ el.querySelector('.tool-title').textContent = title;
+ el.querySelector('.tool-meta').textContent = fileAction ? target.slice(0,target.lastIndexOf('/')) : target;
+ const result = el.querySelector('.tool-result');
+ result.dataset.tone = tone;
+ result.replaceChildren();
+ if(key==='done'){
+  const {lead,content,style,tail}=toolOutput(name,example);
+  if(lead)result.append(resultNode('p',lead));
+  result.append(toolPreview(content,style));
+  if(tail)result.append(resultNode('p',tail,'muted'));
+ }else result.append(resultNode('p',fallbackResult));
+ if(el.isConnected && el.open)requestAnimationFrame(updateToolScrollRegions);
+ const label = el.querySelector('.tool-state'); label.dataset.tone = tone;
+ label.replaceChildren(key==='done' ? success : fallbackStatus);
+ if(key==='running'){
+  const spin = document.createElement('span'); spin.className = 'spinner'; spin.setAttribute('aria-hidden','true'); label.prepend(spin);
+ }else if(key==='done'){
+  const icon = document.querySelector('#check').firstElementChild.cloneNode();
+  const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
+  svg.setAttribute('viewBox','0 0 24 24'); svg.setAttribute('aria-hidden','true'); svg.append(icon); label.prepend(svg);
+ }
+}
+function nearBottom(el){return el.scrollHeight-el.scrollTop-el.clientHeight<35;}
+function showBody(){
+ const thread = $('thread'), stick = nearBottom(thread);
+ $('answer').hidden = !body[0]; $('first').textContent = body[0];
+ $('second').hidden = !body[1]; $('second').textContent = body[1];
+ if(stick)thread.scrollTop = thread.scrollHeight;
+}
+function renderHistory(names){
+ const list = $('tool-history');
+ while(list.children.length>names.length)list.lastElementChild.remove();
+ for (const [i,name] of names.entries()){
+  if(list.children[i]?.dataset.toolName===name)continue;
+  const el = $('tool').cloneNode(true);
+  el.removeAttribute('id'); el.querySelectorAll('[id]').forEach(node=>node.removeAttribute('id'));
+  el.dataset.toolName = name; el.open = false;
+  renderedTool('done',name,el);
+  if(list.children[i])list.children[i].replaceWith(el);else list.append(el);
+ }
+}
+function updateUsage(){
+ const mode=$('usage-example').value, complete=current==='complete';
+ const reported=complete&&mode!=='missing', detailed=complete&&mode==='full';
+ const text=reported?'12.8k':(complete||current==='stopped')?'未上报':'统计中…';
+ const total=$('usage-total');
+ if(total.textContent!==text)total.textContent=text;
+ total.toggleAttribute('data-pending',!reported);
+ $('usage-context').hidden=!detailed;
+ $('usage-cache').hidden=!detailed;
+}
+function setStage(key, keep = false){
+ const thread = $('thread'), stick = nearBottom(thread), activityStick=nearBottom(activityArea);
+ $('prompt-sample').textContent = scenario==='multi' ? '把等待提示移进 Pi 的回复位置，再检查一下格式。' : scenario==='tool' ? '演示一下这个工具的调用过程。' : '看看手机端的回复状态是怎么展示的。';
+ clearInterval(typing); clearInterval(thinkingTimer);
+ current = key; $('step').value = key;
+ const [label,text] = steps[key];
+ const reply = copy[scenario] || copy.read;
+ const disconnected = key==='offline';
+ $('connection').textContent = disconnected ? '连接中断' : '已连接';
+ $('connection').toggleAttribute('data-offline',disconnected);
+ const history = flow().slice(0,flow().indexOf(key)+1);
+ if(!keep){
+  const lastTool = history.findLast(stage=>/^(queued|running|done|failed)[23]?$/.test(stage));
+  toolShown = lastTool?.replace(/[23]$/,'');
+  const group = Number(lastTool?.match(/[23]$/)?.[0] || 1);
+  const name = scenario==='multi' ? ['read','edit','bash'][group-1] : scenario==='tool' ? $('tool-example').value : 'read';
+  if(name!==toolName)$('tool').open=false;
+  toolName = name;
+  renderHistory(scenario==='multi' ? ['read','edit'].slice(0,group-1) : []);
+  const partial = reply[0].slice(0,Math.floor(reply[0].length*.75));
+  body = key==='complete' ? [...reply] : ['offline','resumed'].includes(key) ? [reduced.matches ? reply[0] : partial,''] : ['',''];
+ }else if(['queued','running'].includes(toolShown)) toolShown = 'stopped';
+ renderedTool(toolShown,toolName);
+ $('activity').hidden=false;
+ showProgressNotes(history,keep);
+ $('activity').hidden=!text&&!toolShown&&progressNotes.every(note=>note.node.hidden);
+ updateUsage();
+ const phase = $('phase');
+ phase.hidden = !text; phase.dataset.tone = disconnected ? 'warning' : ['stopped','resumed'].includes(key) ? 'quiet' : 'active';
+ $('phase-spin').hidden = !['waiting','thinking','long','done','done2','done3','wrap','failed','offline'].includes(key);
+ $('phase-text').textContent = text;
+ if(key==='stream')streamText();
+ showBody();
+ $('next').disabled = ['complete','stopped'].includes(key);
+ const action = $('compose-action');
+ const busy = !['complete','stopped'].includes(key);
+ action.dataset.action = busy ? 'stop' : 'replay';
+ action.textContent = busy ? '停止' : '再演示';
+ action.disabled = disconnected;
+ if(activityStick)activityArea.scrollTop=activityArea.scrollHeight;
+ updateToolScrollRegions();
+ if(stick)thread.scrollTop = thread.scrollHeight;
+}
+function streamText(){
+ const [first,second] = copy[scenario] || copy.read;
+ if(reduced.matches){body = [first,scenario==='offline'?'':second];showBody();return;}
+ const limit = scenario==='offline' ? Math.floor(first.length*.75) : first.length+second.length;
+ let count = Math.min(limit,Math.max(9,body[0].length+body[1].length));
+ const reveal = () => {
+  body = [first.slice(0,count),second.slice(0,Math.max(0,count-first.length))];
+  showBody(); if(count>=limit)clearInterval(typing); count=Math.min(count+3,limit);
+ };
+ typing = setInterval(reveal,55); reveal();
+}
+function togglePlay(on, pause = false){
+ clearTimeout(timer); playing = on; paused = pause;
+ $('play').textContent = on ? '暂停演示' : paused ? '继续演示' : '播放一轮';
+}
+function schedule(){
+ const wait = steps[current][2];
+ if(!wait){togglePlay(false);return;}
+ timer = setTimeout(()=>{setStage(flow()[flow().indexOf(current)+1]);schedule();},wait);
+}
+function replay(){
+ $('tool').open = false;
+ $('thread').scrollTop = 0; togglePlay(true); setStage('waiting'); schedule();
+}
+$('play').onclick = ()=>{
+ if(playing){
+  togglePlay(false,true);clearInterval(typing);clearInterval(thinkingTimer);
+  for(const {node} of progressNotes)node.removeAttribute('data-streaming');
+ }else if(paused){
+  togglePlay(true);
+  if(current==='stream')streamText();
+  const note=progressNotes.find(note=>note.stage===current&&!note.node.hidden);
+  if(note)startThinking(note);
+  schedule();
+ }
+ else replay();
+};
+$('next').onclick = ()=>{togglePlay(false);setStage(flow()[flow().indexOf(current)+1]);};
+$('step').onchange = event=>{togglePlay(false);setStage(event.target.value,event.target.value==='stopped');};
+$('scenario').onchange = event=>{
+ scenario = event.target.value; togglePlay(false); $('tool').open = false;
+ fillSteps(); setStage('waiting');
+};
+$('compose-action').onclick = ()=>{
+ if(['complete','stopped'].includes(current))replay();
+ else{togglePlay(false);setStage('stopped',true);}
+};
+$('tool-example').onchange = ()=>{
+ scenario = 'tool'; $('scenario').value = scenario; togglePlay(false); fillSteps(); setStage('done');
+ $('tool').open = true;
+};
+$('usage-example').onchange = ()=>{togglePlay(false);setStage('complete');};
+$('thinking-example').onchange = ()=>{
+ togglePlay(false); scenario='multi'; $('scenario').value=scenario;
+ fillSteps(); setStage('long');
+};
+function scrollTitle(button, follow, hover = button){
+ const ink = button.querySelector('.title-ink');
+ let anim;
+ const distance = ()=>Math.max(0,ink.scrollWidth-button.clientWidth,button.scrollWidth-button.clientWidth);
+ function reset(){anim?.cancel();anim=undefined;button.classList.remove('moving','full');}
+ function start(){
+  if(anim || button.classList.contains('full'))return;
+  button.classList.add('moving');
+  const travel=distance();
+  if(travel<=1){button.classList.remove('moving');return;}
+  if(reduced.matches){button.classList.replace('moving','full');return;}
+  anim=ink.animate([{transform:'translateX(0)',offset:0},{transform:'translateX(0)',offset:.13},{transform:`translateX(${-travel}px)`,offset:.83},{transform:`translateX(${-travel}px)`,offset:1}],{duration:Math.max(2400,travel*32),iterations:Infinity});
+ }
+ hover.onpointerenter = event=>{if(event.pointerType==='mouse')start();};
+ hover.onpointerleave = event=>{if(event.pointerType==='mouse')reset();};
+ hover.onblur = reset;
+ follow.onclick = ()=>{if(anim||button.classList.contains('full'))reset();else start();};
+ return reset;
+}
+const resetTitle = scrollTitle($('title-window'),$('title-window'));
+const resetRowTitle = scrollTitle($('row-title'),$('reveal-row'),$('row-title'));
+function showList(open){
+ resetTitle();resetRowTitle();
+ $('session-list').hidden = !open;$('thread').hidden = open;$('compose').hidden = open;
+ $('list-toggle').setAttribute('aria-expanded',String(open));
+ $('list-toggle').setAttribute('aria-label',open?'返回对话':'打开会话列表');
+}
+$('list-toggle').onclick=()=>showList($('session-list').hidden);
+$('row-title').onclick=()=>{showList(false);$('list-toggle').focus();};
+fillSteps();setStage('thinking');
+const exampleFromLink = location.hash.match(/^#tool-([a-z_]+)$/)?.[1];
+if(Object.hasOwn(examples,exampleFromLink)){
+ $('tool-example').value = exampleFromLink;
+ $('tool-example').onchange();
+}else if(['#thinking-stream','#thinking-summary'].includes(location.hash)){
+ setStage('long');
+}else if(location.hash==='#activity-timeline'){
+ setStage('complete');
+ const thread=$('thread');
+ thread.scrollTop+= $('activity').getBoundingClientRect().top-thread.getBoundingClientRect().top-52;
+ activityArea.scrollTop=0;
+}
+</script>
+</body>
+</html>

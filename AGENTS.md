@@ -27,20 +27,21 @@
 - 终端交互、切换窗口、启动或退出：先构建 debug，再跑 `python3 tests/pty_regression.py target/debug/pis`。单测可在末尾加 `Regression.test_…`。测试使用临时 tmux 服务和假的 `pi`，无需真实模型或凭据，不要用真实管理器代替测试。
 - 手机网页配对与消息往返：构建 debug 后运行 `python3 tests/pty_regression.py target/debug/pis Regression.test_web_hotkey_pairs_to_a_window_opened_before_the_server`。该用例需要 Node 和 Chrome，可用 `CHROME_BIN` 指定浏览器。`tests/web-roundtrip.mjs` 和 `tests/web-pi-fixture.mjs` 由回归测试调用。
 
-## 项目结构与修改入口
+## 项目目录
 
-| 改动 | 入口 |
+新增承担独立职责的目录，或删除、移动、重命名下表中的目录，或调整其职责时，必须在同一次改动中更新本节。目录内的文件变动若不影响目录职责，无需同步。
+
+| 目录 | 职责 |
 | --- | --- |
-| CLI、列表状态、选择与导航 | `src/lib.rs`（`src/main.rs` 和 `src/bin/pis.rs` 都调用它） |
-| tmux 窗口启动、切换、追踪 | `src/tmux.rs` |
-| 终端主界面、Markdown、会话切换器 | `src/ui.rs`、`src/ui/switcher.rs` |
-| 浮层入口、工作区浏览、产物提取 | `src/popup.rs`、`src/popup/workspace.rs`、`src/artifacts.rs` |
-| 会话文件、索引与预览 | `src/session.rs`、`src/worker.rs` |
-| Pi 启动及扩展加载；`/back`、`/add`、自动命名 | `src/ops.rs`；`extensions/back.ts`、`extensions/auto-name.ts` |
-| Web API、窗口状态与 Pi 进程桥接 | `src/web.rs`、`extensions/web-bridge.ts` |
-| 局域网 HTTPS、配对、会话列表与历史 API | `src/web/lan.rs` |
-| 手机网页 / 本机调试网页 | `src/web/lan.html` 和 `src/web/workbench.js` / `src/web/index.html` 和 `src/web/app.js` |
-| 回归测试、设计原型、旧版对照 | `tests/`、`docs/`、`legacy/`；后两者不是运行时代码 |
+| `src/` | Rust 主程序：CLI、会话管理、tmux 窗口管理、终端界面及 Web 服务 |
+| `src/bin/` | `pis` 命令的二进制入口 |
+| `src/ui/` | 终端界面的子模块，如会话切换器 |
+| `src/popup/` | 终端浮层的子模块，如工作区浏览 |
+| `src/web/` | 局域网 HTTPS、配对与会话 API，以及手机网页和本机调试网页资源 |
+| `extensions/` | Pi 扩展：窗口命令、自动命名和 Web 消息桥接 |
+| `tests/` | 回归测试及测试夹具 |
+| `docs/` | 设计文档与原型，不参与运行 |
+| `legacy/` | 旧版实现对照，不参与运行 |
 
 ## 容易踩坑
 

@@ -241,7 +241,7 @@ fn read_metadata(file: FileKey, mut reader: impl BufRead) -> Option<Session> {
         if session_info.find(&line).is_some() {
             let entry = json(&line);
             if entry["type"] == "session_info" {
-                name = title(string(&entry["name"]));
+                name = single_line(string(&entry["name"]));
             }
         } else if first_prompt.is_empty() && user.find(&line).is_some() {
             let entry = json(&line);

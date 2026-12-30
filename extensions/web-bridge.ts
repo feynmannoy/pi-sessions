@@ -5,31 +5,54 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 
 type Tool = { id: string; name: string; args: string; progress: string; state: "queued" | "running" | "done" | "failed" | "unfinished" };
 type Item = { kind: "user" | "assistant" | "tool"; text: string; tool?: Tool };
-type Message = { role: string; content?: unknown; toolCallId?: string; isError?: boolean };
+type Usage = { total: number; cache: number };
+type Message = { role: string; content?: unknown; toolCallId?: string; isError?: boolean; usage?: { totalTokens?: number; cacheRead?: number }; stopReason?: string };
+function addUsage(sum: Usage, message: Message) {
+	const total = message.usage?.totalTokens, cache = message.usage?.cacheRead;
+	if (message.role !== "assistant" || typeof total !== "number" || !Number.isSafeInteger(total) || total <= 0) return;
+	sum.total += total;
+	if (typeof cache === "number" && Number.isSafeInteger(cache) && cache > 0) sum.cache += cache;
+}
 const limit = 40;
 const clip = (text: string, size: number) => text.length <= size ? text : `${text.slice(0,size).toWellFormed()}\n…`;
 
-function visibleText(content: unknown, max: number): string {
-	if (typeof content === "string") return clip(content,max);
+function visibleText(content: unknown, max: number, commentary?: boolean): string {
+	if (typeof content === "string") return commentary ? "" : clip(content,max);
 	if (!Array.isArray(content)) return "";
 	let text = "";
 	for (const block of content) {
 		if (block?.type !== "text" || typeof block.text !== "string" || !block.text) continue;
+		if (commentary !== undefined && (block.phase === "commentary") !== commentary) continue;
 		text += (text ? "\n" : "") + clip(block.text,max);
 		if (text.length > max) break;
 	}
 	return clip(text,max);
 }
 
-function argsText(args: unknown): string {
-	try { return clip(JSON.stringify(args, null, 2) ?? "",2000); } catch { return ""; }
+function argsText(name: string, args: unknown): string {
+	if (!args || typeof args !== "object") return "";
+	const input = args as Record<string, unknown>;
+	const preview: Record<string, unknown> = {};
+	for (const key of ["path", "command", "query", "url", "pattern"]) {
+		if (typeof input[key] === "string") preview[key] = clip(input[key], 360);
+	}
+	if (name === "write" && typeof input.content === "string") preview.content = clip(input.content, 700);
+	if (name === "edit") {
+		const edits = Array.isArray(input.edits) ? input.edits.slice(0, 3) : [input];
+		preview.edits = edits.flatMap(edit => edit && typeof edit === "object" ? [{
+			oldText: typeof edit.oldText === "string" ? clip(edit.oldText, 230) : undefined,
+			newText: typeof edit.newText === "string" ? clip(edit.newText, 230) : undefined,
+		}] : []);
+	}
+	return JSON.stringify(preview);
 }
 
 export default function (pi: ExtensionAPI) {
 	const path = process.env.PIS_WEB_SOCKET;
 	if (!path) return;
 	let ctx: ExtensionContext | undefined;
-	let items: Item[] = [], partial = "", phase = "idle", busyUntil = 0;
+	let items: Item[] = [], partial = "", partialProgress = "", phase = "idle", busyUntil = 0;
+	let round = 0, stopping = false, thinkingAt = 0, usage: Usage = {total:0,cache:0};
 	let timer: ReturnType<typeof setTimeout> | undefined, retry: ReturnType<typeof setTimeout> | undefined;
 	let sessionId: string | undefined;
 	const append = (item: Item) => { items.push(item); if (items.length > limit) items.shift(); };
@@ -37,13 +60,17 @@ export default function (pi: ExtensionAPI) {
 	function ensureTool(id: string, name: string, args: unknown): Item & {tool: Tool} {
 		const found = toolItem(id);
 		if (found?.tool) return found as Item & {tool: Tool};
-		const item = {kind:"tool" as const,text:"",tool:{id,name:clip(name,80),args:argsText(args),progress:"",state:"queued" as const}};
+		const item = {kind:"tool" as const,text:"",tool:{id,name:clip(name,80),args:argsText(name,args),progress:"",state:"queued" as const}};
 		append(item);
 		return item;
 	}
 	function record(message: Message) {
 		if (message.role === "user" || message.role === "assistant") {
-			const text = visibleText(message.content,4000);
+			if (message.role === "assistant") {
+				const progress = visibleText(message.content,4000,true);
+				if (progress) append({kind:"progress",text:progress});
+			}
+			const text = visibleText(message.content,4000,message.role === "assistant" ? false : undefined);
 			if (text) append({kind:message.role,text});
 			if (message.role === "assistant" && Array.isArray(message.content)) {
 				for (const block of message.content) {
@@ -73,13 +100,19 @@ export default function (pi: ExtensionAPI) {
 			return;
 		}
 		const running = items.flatMap(({tool}) => tool?.state === "running" ? [tool.name] : []);
+		const context = phase === "idle" ? ctx.getContextUsage?.()?.percent : undefined;
 		write({type:"state",snapshot:{session:ctx.sessionManager.getSessionId(),title:pi.getSessionName() ?? "未命名会话",
-			window:process.env.PIS_WEB_WINDOW,file:ctx.sessionManager.getSessionFile(),updated,directory:ctx.cwd,items,status:running.length ? `tool:${running.join("、")}` : phase,partial}});
+			window:process.env.PIS_WEB_WINDOW,file:ctx.sessionManager.getSessionFile(),updated,directory:ctx.cwd,items,status:running.length ? `tool:${running.join("、")}` : phase,partial,
+			round,partialProgress,thinkingSeconds:phase === "thinking" && thinkingAt ? Math.floor((Date.now()-thinkingAt)/1000) : undefined,
+			usage:{...(usage.total ? {total:usage.total,cache:usage.cache || undefined} : {}),context}}});
 	}
 	function reconcile(next: ExtensionContext) {
-		ctx = next; sessionId = next.sessionManager.getSessionId(); partial = ""; phase = "idle"; busyUntil = 0;
-		items = [];
-		for (const entry of next.sessionManager.getBranch().slice(-limit * 3)) if (entry.type === "message") record(entry.message);
+		ctx = next; sessionId = next.sessionManager.getSessionId(); partial = partialProgress = ""; phase = "idle"; busyUntil = 0;
+		items = []; usage = {total:0,cache:0}; stopping = false; thinkingAt = 0;
+		const branch = next.sessionManager.getBranch();
+		const lastUser = branch.findLastIndex(entry => entry.type === "message" && entry.message.role === "user");
+		if (lastUser >= 0) for (const entry of branch.slice(lastUser + 1)) if (entry.type === "message") addUsage(usage,entry.message);
+		for (const entry of branch.slice(-limit * 3)) if (entry.type === "message") record(entry.message);
 		settleTools();
 		publish();
 	}
@@ -109,6 +142,14 @@ export default function (pi: ExtensionAPI) {
 			try { pi.setSessionName(request.name); publish(); ack(); } catch { ack("Pi 没有保存会话名。"); }
 			return;
 		}
+		if (request.type === "abort") {
+			if (request.round !== round || !round || ctx.isIdle()) return ack("这轮回复已结束。");
+			if (!stopping) {
+				stopping = true;
+				try { ctx.abort(); } catch { stopping = false; return ack("Pi 无法停止这轮回复。"); }
+			}
+			return ack();
+		}
 		if (request.type !== "prompt") return ack("不支持此操作。");
 		if (request.file !== undefined) {
 			const file = ctx.sessionManager.getSessionFile();
@@ -130,25 +171,37 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_tree", (_event,next) => reconcile(next));
 	pi.on("session_info_changed", () => publish());
 	pi.on("session_shutdown", () => { closed = true; clearTimeout(retry); clearTimeout(timer); socket?.destroy(); });
-	pi.on("agent_start", () => { updated = Date.now(); phase = "working"; publish(); });
+	pi.on("agent_start", () => { round++; stopping = false; thinkingAt = 0; usage = {total:0,cache:0}; updated = Date.now(); phase = "working"; publish(); });
 	pi.on("agent_settled", (_event,next) => {
 		if (sessionId !== next.sessionManager.getSessionId()) { reconcile(next); return; }
-		ctx = next; partial = ""; phase = "idle"; busyUntil = 0; settleTools(); publish();
+		if (stopping) {
+			if (partialProgress) append({kind:"progress",text:partialProgress});
+			if (partial) append({kind:"assistant",text:partial});
+			append({kind:"stopped",text:"已停止回复"});
+		}
+		ctx = next; partial = partialProgress = ""; phase = "idle"; busyUntil = 0; stopping = false; settleTools(); publish();
 	});
 	pi.on("message_update", ({message,assistantMessageEvent}) => {
 		const type = assistantMessageEvent.type;
-		if (type.startsWith("thinking_")) phase = "thinking"; // Do not forward private thinking text.
-		if (type.startsWith("text_")) { phase = "replying"; partial = visibleText(message.content,4000); }
+		// The web client receives phase and elapsed time, never private thinking text.
+		if (type === "thinking_start" || (type === "thinking_delta" && phase !== "thinking")) thinkingAt = Date.now();
+		if (type === "thinking_start" || type === "thinking_delta") phase = "thinking";
+		if (type === "thinking_end" && phase === "thinking") phase = "working";
+		if (type.startsWith("text_")) {
+			phase = "replying";
+			partial = visibleText(message.content,4000,false);
+			partialProgress = visibleText(message.content,4000,true);
+		}
 		schedule();
 	});
 	pi.on("message_end", ({message}) => {
-		record(message); updated = Date.now();
-		if (message.role === "assistant") { partial = ""; phase = "working"; }
+		record(message); addUsage(usage,message); updated = Date.now();
+		if (message.role === "assistant") { partial = partialProgress = ""; phase = "working"; }
 		publish();
 	});
 	pi.on("tool_execution_start", event => {
 		const {tool} = ensureTool(event.toolCallId,event.toolName,event.args);
-		tool.args = argsText(event.args); tool.state = "running"; publish();
+		tool.args = argsText(event.toolName,event.args); tool.state = "running"; publish();
 	});
 	pi.on("tool_execution_update", event => {
 		const item = toolItem(event.toolCallId);

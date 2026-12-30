@@ -30,29 +30,38 @@ if (args.includes('--mode')) {
 appendFileSync(join(process.env.PIS_TEST_ROOT,'web-launches'),path+'\n');
 const bridge = args.find(path => path.endsWith('/web-bridge.ts'));
 const handlers = new Map();
-let working = false;
-const ctx = {cwd:process.cwd(), sessionManager:{getSessionId:()=>header.id??path,getSessionFile:()=>path,getBranch:()=>branch},isIdle:()=>!working};
+let working = false, controller;
+const ctx = {cwd:process.cwd(), sessionManager:{getSessionId:()=>header.id??path,getSessionFile:()=>path,getBranch:()=>branch},
+ isIdle:()=>!working, getContextUsage:()=>({percent:25}), abort:()=>controller?.abort()};
 const emit = (type,event = {}) => handlers.get(type)?.(event,ctx);
 const commit = message => {
  append({type:'message',message}); emit('message_end',{message});
 };
 async function prompt(text) {
  if (working) return;
- working = true; emit('agent_start');
+ working = true;controller=new AbortController();emit('agent_start');
  console.log(`User: ${text}`); commit({role:'user',content:text});
+ const thinking={role:'assistant',content:[{type:'thinking',thinking:'PRIVATE-FIXTURE-THINKING'}]};
+ emit('message_update',{message:thinking,assistantMessageEvent:{type:'thinking_start'}});
+ await sleep(text==='from-chrome'?800:25);
+ const progress={type:'text',phase:'commentary',text:'正在检查网页回复的位置。'};
+ emit('message_update',{message:{...thinking,content:[...thinking.content,progress]},assistantMessageEvent:{type:'text_delta'}});
+ if(text==='from-chrome')await sleep(550);
  const tools=['fixture-tool-a','fixture-tool-b'].map(name=>({type:'toolCall',id:randomUUID(),name,arguments:{label:name}}));
- commit({role:'assistant',content:[{type:'thinking',thinking:'PRIVATE-FIXTURE-THINKING'},...tools]});
+ commit({...thinking,content:[...thinking.content,progress,...tools],usage:{totalTokens:1600,cacheRead:1000}});
  for (const {id,name,arguments:args} of tools) emit('tool_execution_start',{toolCallId:id,toolName:name,args});
  await sleep(100);
  for (const {id,name} of tools) emit('tool_execution_update',{toolCallId:id,toolName:name,partialResult:{content:[{type:'text',text:`Progress ${name}`}]}});
- await sleep(text==='interrupt-this-round'?5000:450);
+ try{await sleep(['interrupt-this-round','abort-web-round'].includes(text)?5000:650,undefined,{signal:controller.signal});}
+ catch(error){if(error.name!=='AbortError')throw error;working=false;emit('agent_settled');return;}
  for (const {id,name} of tools.toReversed()){
-  const result={content:[{type:'text',text:`Result ${name}`}]}, isError=name.endsWith('-b');
+  const long=text==='from-chrome'&&name.endsWith('-a')?'\n'+Array.from({length:35},(_,i)=>`Output line ${i+1}`).join('\n'):'';
+  const result={content:[{type:'text',text:`Result ${name}${long}`}]}, isError=name.endsWith('-b');
   emit('tool_execution_end',{toolCallId:id,toolName:name,result,isError});
   commit({role:'toolResult',toolCallId:id,toolName:name,...result,isError});
   if(isError)await sleep(550);
  }
- const message = {role:'assistant',content:[{type:'text',text:`Pi fixture reply: ${text}`}]};
+ const message = {role:'assistant',content:[{type:'text',text:`Pi fixture reply: ${text}`}],usage:{totalTokens:400,cacheRead:0}};
  emit('message_update',{message,assistantMessageEvent:{type:'text_delta'}});
  await sleep(450);
  commit(message); console.log(message.content[0].text);

@@ -77,8 +77,8 @@ try {
  async function gesture(selector, swipe=false){
   const {x,y}=await until(()=>js(`(()=>{const el=document.querySelector(${JSON.stringify(selector)});if(!el?.getClientRects().length)return;el.scrollIntoView({block:'nearest'});const r=el.getBoundingClientRect();return {x:Math.round(r.left+r.width*.7),y:Math.round(r.top+r.height*.5)};})()`),selector);
   await call('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y}]});
-  if(swipe){for(const dx of [25,60,105])await call('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:x-dx,y}]});}
-  else await sleep(600);
+  if(swipe===true){for(const dx of [25,60,105])await call('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:x-dx,y}]});}
+  else if(!swipe)await sleep(600);
   await call('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
  }
  const sheet=title=>until(()=>js(`document.getElementById('session-sheet').open&&document.getElementById('sheet-title').textContent===${JSON.stringify(title)}`),title);
@@ -119,19 +119,37 @@ try {
  }
  await until(async ()=>(await thread())?.includes('Pi fixture reply: from-terminal'),'终端回复出现在 Chrome');
  await send('from-chrome');
+ if(lan){
+  await until(()=>js(`document.querySelector('#thread .reply-turn:last-child .phase')?.textContent.includes('正在思考')&&!document.querySelector('#composer .spin')`),'思考反馈位于回复里');
+  await until(()=>js(`!!document.querySelector('#thread .reply-turn:last-child .activity-note')&&!document.querySelector('#thread .reply-turn:last-child .tool')`),'公开文字先在时间线内流式出现');
+ }
  await until(async ()=>(await js(`document.getElementById('status').textContent`)).includes('fixture-tool'),'Chrome 显示工具运行中');
  if(lan){
-  const cards=()=>js(`Array.from(document.querySelectorAll('details.tool')).slice(-2).map(el=>({name:el.querySelector('summary>span').textContent,state:el.querySelector('.tool-state').textContent,open:el.open,text:el.textContent}))`);
+  const cards=()=>js(`Array.from(document.querySelectorAll('details.tool')).slice(-2).map(el=>({name:el.querySelector('.tool-title').textContent,state:el.querySelector('.tool-state').textContent,open:el.open,text:el.textContent}))`);
   const both=await until(async()=>{const list=await cards();return list.length===2&&list.every(card=>card.state==='运行中'&&card.text.includes('Progress'))&&list;},'两个并行调用分别呈现进度');
   assert.deepEqual(both.map(x=>[x.name,x.open]),[['fixture-tool-a',false],['fixture-tool-b',false]]);
   await js(`Array.from(document.querySelectorAll('details.tool')).at(-2).querySelector('summary').click()`);
   await until(async()=>{const [a,b]=await cards();return a?.state==='运行中'&&b?.state==='失败';},'后发调用先失败，首个仍在运行');
   const results=await until(async()=>{const [a,b]=await cards();return a?.state==='完成'&&b?.state==='失败'&&[a,b];},'完成和失败按调用顺序保留');
   assert.ok(results[0].open);
+  assert.ok(await js(`(()=>{const out=[...document.querySelectorAll('details.tool')].at(-2).querySelector('.tool-scroll');return out.scrollHeight>out.clientHeight&&out.clientHeight<180&&out.tabIndex===0;})()`),'长输出在可聚焦的固定区域内滚动');
   assert.ok(results[1].text.includes('Result fixture-tool-b'));
   assert.ok(!((await thread()).includes('PRIVATE-FIXTURE-THINKING')));
+  assert.ok(await js(`!document.querySelector('#thread .tool-body').textContent.includes('"label"')`),'工具详情没有原始参数');
  }
  await until(async ()=>(await thread()).includes('Pi fixture reply: from-chrome'),'Chrome 收到同一 Pi 的回复');
+ if(lan){
+  await until(()=>js(`document.getElementById('usage-total').textContent==='2k'&&document.getElementById('cache-read').textContent==='1k'&&document.getElementById('context-percent').textContent==='25%'`),'本轮含多次模型调用的真实用量');
+  assert.ok(await js(`document.querySelector('.usage-bar').getBoundingClientRect().bottom<=document.getElementById('compose').getBoundingClientRect().top`));
+  await send('abort-web-round');
+  await until(()=>js(`!document.getElementById('stop').hidden&&!!document.querySelector('#thread .reply-turn:last-child .tool-state.running')`),'执行中可从网页停止');
+  const windowId=await js('active.bridge');
+  const snapshot=await js(`fetch('/api/windows/${windowId}').then(r=>r.json())`);
+  assert.equal(await post(`/api/windows/${windowId}/abort`,{session:snapshot.session,round:snapshot.round-1}),409,'过时的停止请求不能中断新一轮');
+  await click('stop');
+  await until(async()=>((await thread())||'').includes('已停止回复'),'停止后保留对话与工具');
+  assert.ok((await listing()).live.some(r=>r.id===original.id),'停止不会关窗口');
+ }
  await shot(lan?'pis-lan-chat.png':'pis-live-bridge.png');
  await call('Page.reload');
  if(lan) await openLive();
@@ -145,15 +163,22 @@ try {
   await rowClick(archive.id);
   await until(async()=>(await thread())?.includes('history-only'),'打开历史会话');
   await gesture('#title-edit'); await sheet('重命名会话');
-  await input('session-name','续聊原会话'); await click('save-session');
-  await until(()=>js(`document.getElementById('title-edit').textContent==='续聊原会话'&&!document.getElementById('session-sheet').open`),'历史改名成功');
+  const longTitle='续聊原会话：在手机上查看经过单行截断的长标题，点击查看后半部分';
+  await input('session-name',longTitle); await click('save-session');
+  await until(()=>js(`document.getElementById('title-edit').textContent===${JSON.stringify(longTitle)}&&!document.getElementById('session-sheet').open`),'历史改名成功且保留长标题');
+  await gesture('#title-edit','tap');
+  assert.equal(await js(`document.getElementById('title-edit').matches('.moving,.full')`),true,'详情页轻点展开超长标题');
   await send('resume-once');
   await until(async()=>(await thread())?.includes('Pi fixture reply: resume-once'),'历史恢复后同一会话收到回复');
-  const resumed=(await listing()).live.find(r=>r.title==='续聊原会话');
+  const resumed=(await listing()).live.find(r=>r.title===longTitle);
   assert.ok(resumed&&resumed.id!==original.id);
   assert.equal(await post(`/api/history/${archive.id}`,{action:'delete'}),409,'历史 ID 不可删除已恢复的会话');
   await call('Page.reload');
   await until(()=>js(`!!document.querySelector(${JSON.stringify(row(resumed.id))})`),'刷新后列表显示已恢复会话');
+  const titlePreview=`[data-title-preview="${resumed.id}"]:not([hidden])`;
+  await until(()=>js(`!!document.querySelector(${JSON.stringify(titlePreview)})`),'列表长标题有独立入口');
+  await js(`document.querySelector(${JSON.stringify(titlePreview)}).click()`);
+  assert.equal(await js(`!document.getElementById('home').hidden`),true,'滚动标题不打开会话');
   await rowClick(resumed.id);
   await until(async()=>(await thread())?.includes('Pi fixture reply: resume-once'),'刷新后仍可看到续聊回复');
   assert.equal(await js(`Array.from(document.querySelectorAll('article.mine .message')).filter(x=>x.textContent==='resume-once').length`),1);

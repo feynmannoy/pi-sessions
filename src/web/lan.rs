@@ -1,6 +1,6 @@
 use super::{
-    Access, Hub, Item, Operation, Rejected, Security, Service, Tool, hex, perform, prompt_text,
-    random_token, reject, router, script,
+    Access, Hub, Item, Operation, Rejected, Security, Service, Tool, Usage, hex, perform,
+    prompt_text, random_token, reject, router, script,
 };
 use crate::{
     ops::{self, Pi},
@@ -506,14 +506,32 @@ impl Workbench {
         session::metadata(FileKey::read(path).ok()?)
     }
 
-    fn archived(&self, id: &str) -> Option<(Session, Vec<Item>)> {
+    fn archived(&self, id: &str) -> Option<(Session, Vec<Item>, Usage)> {
         let session = self.archived_session(id)?;
         let mut items = std::collections::VecDeque::new();
+        let mut usage = Usage::default();
+        let mut in_turn = false;
         session::visit_recent_messages(&session.file.path, |message| {
+            match message["role"].as_str() {
+                Some("user") => {
+                    in_turn = true;
+                    usage = Usage::default();
+                }
+                Some("assistant") if in_turn => {
+                    let value = &message["usage"];
+                    if let Some(total) = value["totalTokens"].as_u64().filter(|&n| n > 0) {
+                        usage.total = Some(usage.total.unwrap_or(0).saturating_add(total));
+                        if let Some(cache) = value["cacheRead"].as_u64().filter(|&n| n > 0) {
+                            usage.cache = Some(usage.cache.unwrap_or(0).saturating_add(cache));
+                        }
+                    }
+                }
+                _ => {}
+            }
             project_history(&mut items, message)
         })
         .ok()?;
-        Some((session, items.into()))
+        Some((session, items.into(), usage))
     }
 }
 
@@ -526,6 +544,37 @@ fn clip(text: &str, max: usize) -> String {
     result
 }
 
+fn display_args(name: &str, args: &serde_json::Value) -> String {
+    let mut fields = serde_json::Map::new();
+    for key in ["path", "command", "query", "url", "pattern"] {
+        if let Some(value) = args[key].as_str() {
+            fields.insert(key.into(), json!(clip(value, 360)));
+        }
+    }
+    if name == "write"
+        && let Some(content) = args["content"].as_str()
+    {
+        fields.insert("content".into(), json!(clip(content, 700)));
+    }
+    if name == "edit" {
+        let edits = args["edits"]
+            .as_array()
+            .map_or_else(|| std::slice::from_ref(args), Vec::as_slice);
+        let edits: Vec<_> = edits
+            .iter()
+            .take(3)
+            .map(|edit| {
+                json!({
+                    "oldText": edit["oldText"].as_str().map(|text| clip(text, 230)),
+                    "newText": edit["newText"].as_str().map(|text| clip(text, 230)),
+                })
+            })
+            .collect();
+        fields.insert("edits".into(), json!(edits));
+    }
+    serde_json::Value::Object(fields).to_string()
+}
+
 fn project_history(items: &mut std::collections::VecDeque<Item>, message: &serde_json::Value) {
     let role = message["role"].as_str().unwrap_or_default();
     let mut push = |item| {
@@ -535,7 +584,21 @@ fn project_history(items: &mut std::collections::VecDeque<Item>, message: &serde
         }
     };
     if matches!(role, "user" | "assistant") {
-        let text = visible_text(&message["content"], 4000);
+        if role == "assistant" {
+            let text = visible_text(&message["content"], 4000, Some(true));
+            if !text.is_empty() {
+                push(Item {
+                    kind: "progress".into(),
+                    text,
+                    tool: None,
+                });
+            }
+        }
+        let text = visible_text(
+            &message["content"],
+            4000,
+            (role == "assistant").then_some(false),
+        );
         if !text.is_empty() {
             push(Item {
                 kind: role.into(),
@@ -553,16 +616,14 @@ fn project_history(items: &mut std::collections::VecDeque<Item>, message: &serde
                 let Some(id) = block["id"].as_str() else {
                     continue;
                 };
+                let name = block["name"].as_str().unwrap_or("tool");
                 push(Item {
                     kind: "tool".into(),
                     text: String::new(),
                     tool: Some(Tool {
                         id: id.into(),
-                        name: clip(block["name"].as_str().unwrap_or("tool"), 80),
-                        args: clip(
-                            &serde_json::to_string_pretty(&block["arguments"]).unwrap_or_default(),
-                            2000,
-                        ),
+                        name: clip(name, 80),
+                        args: display_args(name, &block["arguments"]),
                         progress: String::new(),
                         state: "unfinished".into(),
                     }),
@@ -576,7 +637,7 @@ fn project_history(items: &mut std::collections::VecDeque<Item>, message: &serde
             let tool = item.tool.as_mut().filter(|tool| tool.id == id)?;
             Some((&mut item.text, tool))
         }) {
-            *item = visible_text(&message["content"], 3000);
+            *item = visible_text(&message["content"], 3000, None);
             tool.state = if message["isError"] == true {
                 "failed"
             } else {
@@ -587,17 +648,18 @@ fn project_history(items: &mut std::collections::VecDeque<Item>, message: &serde
     }
 }
 
-fn visible_text(content: &serde_json::Value, max: usize) -> String {
+fn visible_text(content: &serde_json::Value, max: usize, commentary: Option<bool>) -> String {
     if let Some(text) = content.as_str() {
-        return clip(text, max);
+        return if commentary == Some(true) {
+            String::new()
+        } else {
+            clip(text, max)
+        };
     }
     let mut text = String::new();
-    for block in content
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|b| b["type"] == "text")
-    {
+    for block in content.as_array().into_iter().flatten().filter(|b| {
+        b["type"] == "text" && commentary.is_none_or(|flag| (b["phase"] == "commentary") == flag)
+    }) {
         if let Some(part) = block["text"].as_str().filter(|s| !s.is_empty()) {
             if !text.is_empty() {
                 text.push('\n');
@@ -633,12 +695,12 @@ async fn history(
     State(state): State<Arc<Workbench>>,
     RoutePath(id): RoutePath<String>,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
-    let (session, items) = tokio::task::spawn_blocking(move || state.archived(&id))
+    let (session, items, usage) = tokio::task::spawn_blocking(move || state.archived(&id))
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .ok_or(StatusCode::NOT_FOUND)?;
     Ok(Json(
-        json!({"title":session.title,"directory":session.cwd,"items":items}),
+        json!({"title":session.title,"directory":session.cwd,"items":items,"usage":usage}),
     ))
 }
 

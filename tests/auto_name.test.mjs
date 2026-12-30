@@ -32,10 +32,18 @@ test('names on first completion from the raw prompt without consulting a model',
   firstPrompt(rig, '  🚀修复  \n 会话切换测试  ');
   assert.equal(rig.pi.getSessionName(), undefined);
   rig.settle();
-  assert.equal(rig.pi.getSessionName(), '🚀修复 会话切换');
+  assert.equal(rig.pi.getSessionName(), '🚀修复 会话切换测试');
   rig.pi.setSessionName(undefined);
   rig.settle();
   assert.equal(rig.pi.getSessionName(), undefined);
+});
+
+test('keeps the complete normalized title even when it exceeds a display row', () => {
+  const rig = fixture();
+  const text = '检查手机端界面与工具进度 '.repeat(52).trim();
+  firstPrompt(rig,text);
+  rig.settle();
+  assert.equal(rig.pi.getSessionName(),text);
 });
 
 test('preserves a manual title and does not rename a resumed session', () => {

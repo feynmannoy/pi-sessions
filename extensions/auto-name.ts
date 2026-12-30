@@ -1,7 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-function shortName(text: string) {
-	return [...text.replace(/[\x00-\x1f\x7f\s]+/gu, " ").trim()].slice(0, 8).join("").trimEnd();
+function sessionName(text: string) {
+	return text.replace(/[\x00-\x1f\x7f\s]+/gu, " ").trim();
 }
 
 export function autoName(pi: ExtensionAPI) {
@@ -15,7 +15,7 @@ export function autoName(pi: ExtensionAPI) {
 	});
 	pi.on("input", event => {
 		if (!attempted && event.source !== "extension" && !event.streamingBehavior) {
-			firstInput = shortName(event.text);
+			firstInput = sessionName(event.text);
 		}
 	});
 
