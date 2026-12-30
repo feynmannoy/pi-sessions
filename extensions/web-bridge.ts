@@ -1,8 +1,10 @@
-import { readFileSync, realpathSync } from "node:fs";
+import { constants, existsSync, readFileSync, realpathSync, watch } from "node:fs";
+import { open } from "node:fs/promises";
 import { createConnection, type Socket } from "node:net";
-import { dirname, join, resolve } from "node:path";
+import { homedir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
 
 type Tool = { id: string; name: string; args: string; progress: string; state: "queued" | "running" | "done" | "failed" | "unfinished" };
 type Image = { mimeType: string; data: string };
@@ -79,10 +81,37 @@ function visibleText(content: unknown, max: number, commentary?: boolean): strin
 	return clip(text,max);
 }
 
+const maxImageBytes = 2 * 1024 * 1024;
+const attachmentEntry = "pis.image";
+
+async function loadAttachment(path: string): Promise<Image> {
+	const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+	try {
+		const stat = await file.stat();
+		const {size} = stat;
+		if (!stat.isFile()) throw new Error("请选择普通图片文件。");
+		if (size > maxImageBytes) throw new Error("图片不能超过 2 MiB。");
+		const buffer = Buffer.allocUnsafe(size + 1);
+		let length = 0;
+		while (length < buffer.length) {
+			const {bytesRead} = await file.read(buffer, length, buffer.length - length);
+			if (!bytesRead) break;
+			length += bytesRead;
+		}
+		if (length > size) throw new Error("图片仍在变化，请保存完成后重试。");
+		const bytes = buffer.subarray(0, length), starts = (prefix: number[]) => bytes.subarray(0,prefix.length).equals(Buffer.from(prefix));
+		const mimeType = starts([137,80,78,71,13,10,26,10]) ? "image/png" : starts([255,216,255]) ? "image/jpeg" :
+			["GIF87a","GIF89a"].includes(bytes.toString("latin1",0,6)) ? "image/gif" :
+			bytes.toString("latin1",0,4) === "RIFF" && bytes.toString("latin1",8,12) === "WEBP" ? "image/webp" : undefined;
+		if (!mimeType) throw new Error("只支持 PNG、JPEG、GIF 和 WebP 图片。");
+		return {mimeType,data:bytes.toString("base64")};
+	} finally { await file.close(); }
+}
+
 function validImage(value: unknown): value is Image {
 	const image = value as Image | undefined;
 	return !!image && ["image/png", "image/jpeg", "image/gif", "image/webp"].includes(image.mimeType) &&
-		typeof image.data === "string" && image.data.length > 0 && image.data.length <= Math.ceil(2 * 1024 * 1024 / 3) * 4;
+		typeof image.data === "string" && image.data.length > 0 && image.data.length <= Math.ceil(maxImageBytes / 3) * 4;
 }
 
 function readImages(content: unknown): Image[] {
@@ -114,7 +143,7 @@ export default function (pi: ExtensionAPI) {
 	let ctx: ExtensionContext | undefined;
 	let items: Item[] = [], partial = "", partialProgress = "", phase = "idle", busyUntil = 0;
 	let userOrdinal = 0, round = 0, stopping = false, thinkingAt = 0, usage: Usage = {total:0,cache:0};
-	let timer: ReturnType<typeof setTimeout> | undefined, retry: ReturnType<typeof setTimeout> | undefined;
+	let timer: ReturnType<typeof setTimeout> | undefined, startupProbe: ReturnType<typeof setTimeout> | undefined;
 	let sessionId: string | undefined;
 	const append = (item: Item) => { items.push(item); if (items.length > limit) items.shift(); };
 	const toolItem = (id: string) => items.findLast(item => item.tool?.id === id);
@@ -148,6 +177,30 @@ export default function (pi: ExtensionAPI) {
 			item.tool.state = message.isError || item.tool.state === "failed" ? "failed" : "done";
 		}
 	}
+	function recordAttachment(data: unknown) {
+		const entry = data as {toolCallId?: unknown; content?: unknown} | undefined;
+		if (typeof entry?.toolCallId !== "string") return;
+		const item = toolItem(entry.toolCallId);
+		if (item?.tool?.name === "attach_image") item.image = readImages(entry.content)[0];
+	}
+	pi.registerTool({
+		name:"attach_image", label:"附上图片",
+		description:"Attach a local PNG, JPEG, GIF or WebP (up to 2 MiB) to the pis web reply. Use for screenshots the user should see. The image is not sent to the model; use read separately if you need to inspect it.",
+		parameters:{type:"object",properties:{path:{type:"string",description:"Path to the saved image, relative to the working directory or absolute"}},required:["path"],additionalProperties:false} as ToolDefinition["parameters"],
+		async execute(id, {path}, signal, _update, toolCtx) {
+			const session = toolCtx.sessionManager.getSessionId();
+			const file = resolve(toolCtx.cwd, path.startsWith("~/") ? join(homedir(),path.slice(2)) : path);
+			const image = await loadAttachment(file);
+			signal?.throwIfAborted();
+			if (session !== sessionId) throw new Error("会话已切换，请重试。");
+			// Custom session entries are persisted but never included in the model context.
+			const data = {role:"pisImage",toolCallId:id,content:[{type:"image",...image}]};
+			pi.appendEntry(attachmentEntry,data);
+			recordAttachment(data);
+			publish();
+			return {content:[{type:"text",text:`已附上图片：${basename(file)}`}],details:{}};
+		},
+	});
 	function settleTools() {
 		for (const {tool} of items) if (tool && (tool.state === "queued" || tool.state === "running")) tool.state = "unfinished";
 	}
@@ -197,29 +250,33 @@ export default function (pi: ExtensionAPI) {
 			usage:{...(usage.total ? {total:usage.total,cache:usage.cache || undefined} : {}),context,contextTokens,contextWindow}}});
 	}
 	function reconcile(next: ExtensionContext) {
-		ctx = next; sessionId = next.sessionManager.getSessionId(); partial = partialProgress = ""; phase = "idle"; busyUntil = 0;
+		ctx = next; sessionId = next.sessionManager.getSessionId(); partial = partialProgress = ""; phase = next.isIdle() ? "idle" : "working"; busyUntil = 0;
 		items = []; sentImages.clear(); usage = {total:0,cache:0}; stopping = false; thinkingAt = 0;
 		const branch = next.sessionManager.getBranch();
 		const lastUser = branch.findLastIndex(entry => entry.type === "message" && entry.message.role === "user");
 		if (lastUser >= 0) for (const entry of branch.slice(lastUser + 1)) if (entry.type === "message") addUsage(usage,entry.message);
 		const start = Math.max(0,branch.length - limit * 3);
 		userOrdinal = branch.slice(0,start).filter(entry => entry.type === "message" && entry.message.role === "user").length;
-		for (const entry of branch.slice(start)) if (entry.type === "message") record(entry.message);
+		for (const entry of branch.slice(start)) {
+			if (entry.type === "message") record(entry.message);
+			if (entry.type === "custom" && entry.customType === attachmentEntry) recordAttachment(entry.data);
+		}
 		settleTools();
 		publish();
 	}
 	function connect() {
-		if (closed || !path) return;
+		if (closed || socket || !path || !existsSync(path)) return;
 		const peer = createConnection(path);
 		socket = peer;
 		const input = createInterface({ input: peer, crlfDelay: Infinity });
-		peer.on("connect", () => { connected = true; sentImages.clear(); publish(); });
-		// The server may be off until the user presses Ctrl+K.
-		peer.on("error", () => { connected = false; });
+		peer.on("connect", () => { clearTimeout(startupProbe); connected = true; if (ctx) reconcile(ctx); });
+		peer.on("error", () => {}); // Close handles cleanup; no retry timer when the server is off.
 		input.on("error", () => {}); // readline also forwards the socket error.
 		peer.on("close", () => {
-			connected = false; draining = false; input.close();
-			if (!closed) { retry = setTimeout(connect,1000); retry.unref(); }
+			const wasConnected = connected;
+			socket = undefined; connected = false; draining = false; input.close();
+			clearTimeout(timer); timer = undefined; items = []; sentImages.clear(); partial = partialProgress = "";
+			if (wasConnected) connect(); // Cover a restart whose socket appeared before close fired.
 		});
 		input.on("line", onCommand);
 	}
@@ -276,16 +333,34 @@ export default function (pi: ExtensionAPI) {
 			publish(); ack(undefined,queued);
 		} catch { ack("Pi 拒绝了这条消息。"); }
 	}
+	// The private tmux socket directory already exists, even before the web socket does.
+	let watcher: ReturnType<typeof watch> | undefined;
+	try {
+		watcher = watch(dirname(path),{persistent:false},(_event,name) => {
+			if (!name || name === basename(path)) connect();
+		});
+		watcher.on("error", () => watcher?.close());
+	} catch {} // An unavailable web socket directory must not prevent Pi from starting.
 	connect();
+	// Cover the small gap before macOS finishes arming the directory watch.
+	if (watcher && !socket) { startupProbe = setTimeout(connect,100); startupProbe.unref(); }
 
-	pi.on("session_start", (_event,next) => reconcile(next));
-	pi.on("session_tree", (_event,next) => reconcile(next));
+	function changeSession(_event: unknown, next: ExtensionContext) {
+		ctx = next; sessionId = next.sessionManager.getSessionId();
+		if (connected) reconcile(next);
+	}
+	pi.on("session_start", changeSession);
+	pi.on("session_tree", changeSession);
 	pi.on("session_info_changed", () => publish());
 	pi.on("model_select", (_event,next) => { ctx = next; publish(); });
 	pi.on("thinking_level_select", (_event,next) => { ctx = next; publish(); });
-	pi.on("session_shutdown", () => { closed = true; clearTimeout(retry); clearTimeout(timer); socket?.destroy(); });
-	pi.on("agent_start", () => { round++; stopping = false; thinkingAt = 0; usage = {total:0,cache:0}; updated = Date.now(); phase = "working"; publish(); });
+	pi.on("session_shutdown", () => { closed = true; watcher?.close(); clearTimeout(startupProbe); clearTimeout(timer); socket?.destroy(); });
+	pi.on("agent_start", () => {
+		round++; if (!connected) return;
+		stopping = false; thinkingAt = 0; usage = {total:0,cache:0}; updated = Date.now(); phase = "working"; publish();
+	});
 	pi.on("agent_settled", (_event,next) => {
+		if (!connected) { changeSession(_event,next); return; }
 		if (sessionId !== next.sessionManager.getSessionId()) { reconcile(next); return; }
 		if (stopping) {
 			if (partialProgress) append({kind:"progress",text:partialProgress});
@@ -295,6 +370,7 @@ export default function (pi: ExtensionAPI) {
 		ctx = next; partial = partialProgress = ""; phase = "idle"; busyUntil = 0; stopping = false; settleTools(); publish();
 	});
 	pi.on("message_update", ({message,assistantMessageEvent}) => {
+		if (!connected) return;
 		const type = assistantMessageEvent.type;
 		// The web client receives phase and elapsed time, never private thinking text.
 		if (type === "thinking_start" || (type === "thinking_delta" && phase !== "thinking")) thinkingAt = Date.now();
@@ -308,11 +384,13 @@ export default function (pi: ExtensionAPI) {
 		schedule();
 	});
 	pi.on("message_end", ({message}) => {
+		if (!connected) return;
 		record(message); addUsage(usage,message); updated = Date.now();
 		if (message.role === "assistant") { partial = partialProgress = ""; phase = "working"; }
 		publish();
 	});
 	pi.on("tool_execution_start", event => {
+		if (!connected) return;
 		const {tool} = ensureTool(event.toolCallId,event.toolName,event.args);
 		tool.args = argsText(event.toolName,event.args); tool.state = "running"; publish();
 	});

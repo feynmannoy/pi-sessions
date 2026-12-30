@@ -233,7 +233,7 @@ fn find_image<'a>(items: &'a [Item], id: &str) -> Option<&'a Image> {
             .or_else(|| {
                 item.tool
                     .as_ref()
-                    .filter(|tool| tool.id == id && tool.name == "read")
+                    .filter(|tool| tool.id == id && tool.shows_image())
                     .and(item.image.as_ref())
             })
     })
@@ -289,6 +289,12 @@ struct Tool {
     args: String,
     progress: String,
     state: String,
+}
+
+impl Tool {
+    fn shows_image(&self) -> bool {
+        matches!(self.name.as_str(), "read" | "attach_image")
+    }
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -509,7 +515,7 @@ async fn relay(hub: &Hub, window: u64, stream: UnixStream) -> io::Result<()> {
                                 }
                                 entry.image.supported()
                             });
-                            let Some(tool) = item.tool.as_ref().filter(|t| t.name == "read") else {
+                            let Some(tool) = item.tool.as_ref().filter(|tool| tool.shows_image()) else {
                                 item.image = None;
                                 continue;
                             };

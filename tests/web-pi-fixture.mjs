@@ -29,7 +29,7 @@ if (args.includes('--mode')) {
 }
 appendFileSync(join(process.env.PIS_TEST_ROOT,'web-launches'),path+'\n');
 const bridge = args.find(path => path.endsWith('/web-bridge.ts'));
-const handlers = new Map();
+const handlers = new Map(), registeredTools = new Map();
 let working = false, controller;
 const models = [
  {provider:'fixture',id:'fixture-model-a',name:'Fixture Model A'},
@@ -61,8 +61,10 @@ async function prompt(content, options) {
  emit('message_update',{message:{...thinking,content:[...thinking.content,progress]},assistantMessageEvent:{type:'text_delta'}});
  if(text==='from-chrome')await sleep(550);
  const image = process.env.PIS_TEST_IMAGE && ['from-chrome','keep-this-reply'].includes(text);
+ const attachImage = image && text==='keep-this-reply';
  const tools=[
-  {name:'read',arguments:{path:image?'/var/folders/vm/example/T/kitty-dropped-files-23B9-9FA1/验收 截屏.jpg':'/repo/src/web/lan.html'}},
+  attachImage ? {name:'attach_image',arguments:{path:process.env.PIS_TEST_IMAGE}} :
+   {name:'read',arguments:{path:image?'/var/folders/vm/example/T/kitty-dropped-files-23B9-9FA1/验收 截屏.jpg':'/repo/src/web/lan.html'}},
   {name:'bash',arguments:{command:'cargo fmt --check'}},
   ...['fixture-tool-a','fixture-tool-b'].map(name=>({name,arguments:{label:name}})),
  ].map(({name,arguments:args})=>({type:'toolCall',id:randomUUID(),name,arguments:args}));
@@ -72,9 +74,14 @@ async function prompt(content, options) {
  for (const {id,name} of tools) emit('tool_execution_update',{toolCallId:id,toolName:name,partialResult:{content:[{type:'text',text:`Progress ${name}`}]}});
  try{await sleep(['interrupt-this-round','abort-web-round'].includes(text)?5000:650,undefined,{signal:controller.signal});}
  catch(error){if(error.name!=='AbortError')throw error;settle();return;}
- for (const {id,name} of tools.toReversed()){
+ for (const {id,name,arguments:args} of tools.toReversed()){
   const long=text==='from-chrome'&&name.endsWith('-a')?'\n'+Array.from({length:35},(_,i)=>`Output line ${i+1}`).join('\n'):'';
-  const result={content:[{type:'text',text:`Result ${name}${long}`}]}, isError=name.endsWith('-b');
+  const isError=name.endsWith('-b');
+  const result=name==='attach_image' ? await registeredTools.get(name).execute(id,args,controller.signal,undefined,ctx)
+   : {content:[{type:'text',text:`Result ${name}${long}`}]};
+  if(name==='attach_image'&&(result.content.length!==1||result.content[0].type!=='text'||Object.keys(result.details).length)){
+   throw new Error('attach_image must keep image data out of the tool result');
+  }
   if(image&&name==='read')result.content=[{type:'image',mimeType:'image/jpeg',data:readFileSync(process.env.PIS_TEST_IMAGE,'base64')}];
   emit('tool_execution_end',{toolCallId:id,toolName:name,result,isError});
   commit({role:'toolResult',toolCallId:id,toolName:name,...result,isError});
@@ -83,8 +90,17 @@ async function prompt(content, options) {
  const markdown = image ? '\n\n### 验收摘要\n\n**基础格式已渲染。**下方可查看电脑发来的图片。\n\n| 项目 | 结果 | 说明 |\n| --- | --- | --- |\n| Markdown | 通过 | 支持加粗、列表和表格 |\n| 图片预览 | 通过 | 点开查看原图 |\n\n- 短命令：`cargo fmt`\n- 执行详情：展开工具记录' : text==='from-terminal'&&process.env.PIS_TEST_IMAGE
   ? '\n\n| 第一列内容 | 第二列内容 | 第三列内容 | 第四列内容 | 第五列内容 | 第六列内容 |\n| --- | --- | --- | --- | --- | --- |\n| A | B | C | D | E | F |' : '';
  const message = {role:'assistant',content:[{type:'text',text:`Pi fixture reply: ${text}${markdown}`}],usage:{totalTokens:400,cacheRead:0}};
- emit('message_update',{message,assistantMessageEvent:{type:'text_delta'}});
- await sleep(image?950:450);
+ if(image&&text==='from-chrome'){
+  // Deliberately let the browser's playback window empty before the next burst.
+  for(const [length,delay] of [[12,800],[36,1750],[44,800]]){
+   const chunk={...message,content:[{type:'text',text:message.content[0].text.slice(0,length)}]};
+   emit('message_update',{message:chunk,assistantMessageEvent:{type:'text_delta'}});
+   await sleep(delay);
+  }
+ }else{
+  emit('message_update',{message,assistantMessageEvent:{type:'text_delta'}});
+  await sleep(image?950:text==='next-in-queue'?800:450);
+ }
  commit(message); console.log(message.content[0].text);
  settle();
 }
@@ -93,6 +109,7 @@ if (bridge) {
  attach({on:(name,handler)=>handlers.set(name,handler),getSessionName:()=>title??(supplied?'Bridge fixture':undefined),
   setSessionName:name=>{title=name;append({type:'session_info',name});emit('session_info_changed');},sendUserMessage:(content,options)=>void prompt(content,options),
   getThinkingLevel:()=>thinkingLevel,
+  registerTool:tool=>registeredTools.set(tool.name,tool),appendEntry:(customType,data)=>append({type:'custom',customType,data}),
   setModel:async next=>{if(!next)return false;const previous=model;model=next;ctx.model=next;emit('model_select',{model:next,previousModel:previous,source:'set'});return true;}});
 }
 execFileSync('tmux',['set-option','-w','-t',process.env.TMUX_PANE,'@pis-file',path]);

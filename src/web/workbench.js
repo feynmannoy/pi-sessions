@@ -9,9 +9,12 @@ const spin = () => Object.assign(node('span','','spin'),{ariaHidden:'true'});
 const clock = new Intl.DateTimeFormat('zh-CN',{hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
 const labels = {idle:'已同步',working:'Pi 正在处理…',thinking:'Pi 正在思考…',replying:'Pi 正在回复…'};
 let page='home', paired=false, checked=false, online=false, timer,generation=0, active,state, written='', listKey='', sending=false,pending, switchingModel=false, modelKey='';
-let previousStructure, previousPartial;
+let previousPartial, previousPartialHtml, reply, replyTimer;
+const replyWindow=32, replyStep=2, replyInterval=50;
 let photos=[], photoRevision=0, preparingPhotos=false;
 let conversationPhotos=[], galleryPath='', expandedPhotos=new Set();
+document.addEventListener('pointerdown',()=>document.documentElement.toggleAttribute('data-pointer',true),true);
+document.addEventListener('keydown',()=>document.documentElement.removeAttribute('data-pointer'),true);
 const reduced=matchMedia('(prefers-reduced-motion: reduce)');
 const titleAnimations=new WeakMap();
 function stopTitle(el){titleAnimations.get(el)?.cancel();titleAnimations.delete(el);el.classList.remove('moving','full');}
@@ -72,6 +75,7 @@ function updateControls() {
  $('switch-model').toggleAttribute('aria-busy',switchingModel);
 }
 function show(next) {
+ clearReply();
  if(next!=='chat'){if($('photo-viewer').open)$('photo-viewer').close();clearPhotos();queuedNotice('');}
  if(next!=='chat')for(const id of ['model-picker','workspace-picker']){
   const picker=$(id);if(picker.matches(':popover-open'))picker.hidePopover();
@@ -118,7 +122,7 @@ function rows(data) {
 }
 function enter(row){
  for(const id of ['model-picker','workspace-picker'])if($(id).matches(':popover-open'))$(id).hidePopover();
- active=row; state=undefined; pending=undefined; expandedPhotos.clear(); clearPhotos(); queuedNotice(''); switchingModel=false; modelKey=''; written=''; $('thread').replaceChildren(); $('prompt').value='';
+ active=row; state=undefined; pending=undefined; expandedPhotos.clear(); clearPhotos(); queuedNotice(''); switchingModel=false; modelKey=''; written=''; $('thread').replaceChildren(); setPrompt('');
  $('chat-note').hidden=true; $('send-error').hidden=true; note('正在读取会话…'); updateUsage(); updateControls(); show('chat');
 }
 function reveal(id){
@@ -281,18 +285,29 @@ function imageGroup(pictures){
  }
  set.append(group);return set;
 }
-async function openConversationPhoto(picture,button){
+function openConversationPhoto(picture,button){
  const local=conversationPhotos.slice(), path=galleryPath;
  const start=local.findIndex(item=>item.id===picture.id);
  if(start<0)return;
  openPhotos(local,start,button);
- const ticket=photoVersion;
  if(!path)return;
+ const ticket=photoVersion, more=$('photo-more');
+ const load=async()=>{
+  more.disabled=true;more.textContent='正在加载…';
+  const ok=await loadGallery(path,local,picture.base,ticket);
+  if(ticket!==photoVersion||!photoViewer.open)return;
+  if(ok&&document.activeElement===more)photoViewer.focus({preventScroll:true});
+  more.hidden=ok;more.disabled=false;more.textContent=ok?'更早的图片':'加载失败，重试';
+ };
+ if(active.live){more.hidden=false;more.onclick=load;}
+ else void load();
+}
+async function loadGallery(path,local,base,ticket){
  try{
-  const response=await get(path);if(!response.ok)return;
+  const response=await get(path);if(!response.ok)return false;
   const ids=await response.json();if(ticket!==photoVersion||!$('photo-viewer').open)return;
   const known=new Map(local.map(item=>[item.id,item]));
-  const items=ids.map((id,i)=>known.get(id)||{id,src:imageUrl(picture.base,id),name:'会话图片 '+(i+1)});
+  const items=ids.map((id,i)=>known.get(id)||{id,src:imageUrl(base,id),name:'会话图片 '+(i+1)});
   const stored=new Set(ids);
   for(let i=local.length-1;i>=0;i--){
    const item=local[i];if(stored.has(item.id))continue;
@@ -301,8 +316,8 @@ async function openConversationPhoto(picture,button){
   }
   const current=gallery[photoIndex]?.id, index=items.findIndex(item=>item.id===current);
   if(index<0)return;
-  gallery=items;photoIndex=index;updatePhoto();
- }catch{} // Still allow viewing the pictures already in the chat.
+  gallery=items;photoIndex=index;updatePhoto();return true;
+ }catch{return false;} // Still allow viewing the pictures already in the chat.
 }
 function photoThumb(picture, open){
  const button=node('button','','tool-image photo-thumb'), img=node('img'), unavailable=node('span','预览不可用');
@@ -316,6 +331,7 @@ let gallery=[], photoIndex=0, photoTrigger, photoGesture, photoSwiped=false, pho
 const photoViewer=$('photo-viewer'), photoStage=$('photo-stage');
 function openPhotos(pictures,index,trigger){
  photoVersion++;gallery=pictures;photoIndex=index;photoTrigger=trigger;photoGesture=undefined;photoSwiped=false;
+ const more=$('photo-more');more.hidden=true;more.disabled=false;more.onclick=null;more.textContent='更早的图片';
  updatePhoto();photoViewer.showModal();photoViewer.focus({preventScroll:true});
 }
 function updatePhoto(){
@@ -498,6 +514,57 @@ async function chooseModel(item){
  }else updateControls();
 }
 const nearEnd=(el)=>el.scrollHeight-el.scrollTop-el.clientHeight<20;
+function clearReply(){clearTimeout(replyTimer);replyTimer=reply=undefined;}
+function playReply(){
+ if(replyTimer||!reply)return;
+ const left=reply.ends.length-reply.cursor;
+ if(!left||(!reply.playing&&!reply.final&&left<replyWindow))return;
+ reply.playing=true;
+ replyTimer=setTimeout(()=>{
+  replyTimer=undefined;
+  const first=!reply.cursor;
+  reply.cursor=Math.min(reply.cursor+replyStep,reply.ends.length);
+  const empty=reply.cursor===reply.ends.length;
+  if(empty&&reply.final){clearReply();renderChat();return;}
+  if(empty)reply.playing=false;
+  if(first)renderChat();else paintPartial(reply.text.slice(0,reply.ends[reply.cursor-1]));
+  playReply();
+ },replyInterval);
+}
+function bufferReply(next){
+ if(!active?.live||reduced.matches){clearReply();return;}
+ if(reply&&reply.round!==next.round)clearReply();
+ const last=next.items.at(-1), partial=next.partial||'';
+ // The bridge replaces partial text with an assistant item at message_end.
+ const final=!partial&&reply&&last?.kind==='assistant'&&last.text.startsWith(reply.text)&&
+  (next.items.length>reply.itemCount||last.text!==reply.previousAssistant);
+ const text=partial||(final?last.text:'');
+ if(!text){clearReply();return;}
+ if(reply&&(!text.startsWith(reply.text)||(!final&&reply.final)))clearReply();
+ if(!reply)reply={round:next.round,itemCount:next.items.length,previousAssistant:last?.kind==='assistant'?last.text:undefined,text:'',ends:[],cursor:0,playing:false};
+ if(text!==reply.text){
+  let offset=0;
+  reply.ends=Array.from(segmenter?segmenter.segment(text):text,part=>offset+=(part.segment??part).length);
+  reply.text=text;
+ }
+ reply.final=!!final;
+ if(reply.final&&reply.cursor>=reply.ends.length){clearReply();return;}
+ playReply();
+}
+function paintPartial(text,html){
+ if(text===previousPartial&&html===previousPartialHtml)return;
+ const body=$('thread').querySelector('[data-partial]');
+ if(!body)return;
+ const scroll=$('chat'), stick=nearEnd(scroll);
+ if(html||previousPartialHtml){const next=message(text,html);next.dataset.partial='';body.replaceWith(next);}
+ else if(body.firstChild)body.firstChild.data=displayPhotoPaths(text);
+ else body.textContent=displayPhotoPaths(text);
+ previousPartial=text;previousPartialHtml=html;
+ if(stick)scroll.scrollTop=scroll.scrollHeight;
+}
+reduced.addEventListener('change',()=>{
+ if(reduced.matches&&page==='chat'&&reply){clearReply();renderChat();}
+});
 function scrollRegions(){
  const areas=[...$('thread').querySelectorAll('.activity-scroll,.tool-scroll')];
  const states=areas.map(el=>el.clientHeight>0&&el.scrollHeight>el.clientHeight+1);
@@ -509,7 +576,10 @@ function scrollRegions(){
 function renderChat(){
  const snapshot=state??pending?.previous;
  if(!snapshot)return;
- const status=snapshot.status||'idle', busy=status!=='idle'||!!pending, partial=snapshot.partial||'';
+ const status=reply?.final?'replying':snapshot.status||'idle', busy=status!=='idle'||!!pending;
+ const partial=reply?(reply.cursor?reply.text.slice(0,reply.ends[reply.cursor-1]):''):snapshot.partial||'';
+ const partialHtml=reply?undefined:snapshot.partialHtml;
+ const items=reply?.final?snapshot.items.slice(0,-1):snapshot.items;
  const timing=snapshot.thinkingSeconds>0?` · ${snapshot.thinkingSeconds} 秒`:'';
  const description=status.startsWith('tool:')?`正在调用工具 · ${status.slice(5)}`:status==='thinking'?`${labels.thinking}${timing}`:labels[status]||labels.working;
  const progress=snapshot.partialProgress||'';
@@ -517,18 +587,16 @@ function renderChat(){
  const statusText=liveText||description;
  if($('status').textContent!==statusText)$('status').textContent=statusText;
  const imageBase=active?.live?(active.bridge&&snapshot.session?`/api/windows/${active.bridge}/image/${encodeURIComponent(snapshot.session)}`:''):`/api/history/${active?.id}/image`;
- const structure=JSON.stringify([snapshot.items,progress,liveText,pending?.text,imageBase]), key=JSON.stringify([structure,partial]);
- if(key===written)return;
+ const key=JSON.stringify([items,progress,liveText,pending?.text,imageBase,!!partial]);
+ if(key===written){if(partial)paintPartial(partial,partialHtml);return;}
+ written=key;previousPartial=partial;previousPartialHtml=partialHtml;
  const scroll=$('chat'), stick=nearEnd(scroll), thread=$('thread');
- const live=written&&previousStructure===structure&&previousPartial&&partial&&thread.querySelector('[data-partial]');
- written=key;previousStructure=structure;previousPartial=partial;
- if(live){const body=message(partial,snapshot.partialHtml);body.dataset.partial='';live.replaceWith(body);if(stick)scroll.scrollTop=scroll.scrollHeight;return;}
  const expanded=new Set([...thread.querySelectorAll('details[open]')].map(el=>el.dataset.key));
  const positions=new Map([...thread.querySelectorAll('[data-scroll]')].map(el=>[el.dataset.scroll,{top:el.scrollTop,tail:el.classList.contains('activity-scroll')&&nearEnd(el)}]));
  const focused=thread.contains(document.activeElement)?document.activeElement:undefined;
  const toolFocus=focused?.closest('details')?.dataset.key;
  const paneFocus=focused?.dataset.scroll, photoFocus=focused?.dataset.photoControl;
- const groups=turnGroups([...snapshot.items,...(pending?.text?[{kind:'user',text:pending.text}]:[])]);
+ const groups=turnGroups([...items,...(pending?.text?[{kind:'user',text:pending.text}]:[])]);
  if(!groups.length&&busy)groups.push({parts:[]});
  conversationPhotos=groups.flatMap(({user,parts})=>[...userPictures(user,imageBase),...replyPictures(parts,imageBase)]);
  galleryPath=!imageBase?'':active.live?`/api/windows/${active.bridge}/images/${encodeURIComponent(snapshot.session)}`:`/api/history/${active.id}/images`;
@@ -542,7 +610,7 @@ function renderChat(){
    user.append(content,avatar('user'));fragment.append(user);
   }
   const current=i===groups.length-1;
-  if(turn.parts.length||(current&&busy))addReply(fragment,turn,i,current?liveText:'',current?partial:'',snapshot.partialHtml,current?progress:'',snapshot.partialProgressHtml,expanded,imageBase);
+  if(turn.parts.length||(current&&busy))addReply(fragment,turn,i,current?liveText:'',current?partial:'',partialHtml,current?progress:'',snapshot.partialProgressHtml,expanded,imageBase);
  }
  if(!groups.length)fragment.append(node('p','还没有消息。','meta'));
  thread.replaceChildren(fragment);
@@ -558,10 +626,10 @@ function renderChat(){
  if(stick)scroll.scrollTop=scroll.scrollHeight;
 }
 function transcript(next){
- if(state?.session&&next.session&&state.session!==next.session){$('prompt').value='';pending=undefined;expandedPhotos.clear();if($('photo-viewer').open)$('photo-viewer').close();clearPhotos();queuedNotice('');}
+ if(state?.session&&next.session&&state.session!==next.session){clearReply();setPrompt('');pending=undefined;expandedPhotos.clear();if($('photo-viewer').open)$('photo-viewer').close();clearPhotos();queuedNotice('');}
  if(pending&&(JSON.stringify(next.items)!==pending.items||Date.now()>pending.until))pending=undefined;
  if(next.status==='idle'&&state?.status&&state.status!=='idle')queuedNotice('');
- state=next;header();updateControls();updateUsage();renderChat();
+ state=next;bufferReply(next);header();updateControls();updateUsage();renderChat();
 }
 function note(text){ $('chat-note').textContent=text; $('chat-note').hidden=!text; }
 async function tick(seq) {
@@ -569,7 +637,7 @@ async function tick(seq) {
   const path=page==='home'||(active?.live&&!active.bridge)?'/api/workbench':active.live?`/api/windows/${active.bridge}`:`/api/history/${active.id}`;
   const res=await get(path); if(seq!==generation)return;
   if(res.status===401){ unpaired(); return; }
-  if(page==='chat'&&active.live&&res.status===404){active.bridge=undefined;state=undefined;header();updateControls();note('窗口暂未接入 · 正在重新连接');return;}
+  if(page==='chat'&&active.live&&res.status===404){clearReply();active.bridge=undefined;state=undefined;header();updateControls();note('窗口暂未接入 · 正在重新连接');return;}
   if(!res.ok)throw Error('request failed');
   const data=await res.json(); if(seq!==generation)return;
   paired=checked=online=true;
@@ -586,7 +654,10 @@ async function tick(seq) {
   if(page==='home')$('home-meta').textContent='无法连接电脑，正在重试…';
   else note('连接已断开，正在重试；不会重新发送消息。');
  } finally {
-  if(seq===generation&&page!=='pair'&&(page!=='chat'||active?.live||!online))timer=setTimeout(()=>tick(seq),page==='home'?2200:400);
+  if(seq===generation&&page!=='pair'&&(page!=='chat'||active?.live||!online)){
+   const busy=online&&page==='chat'&&(sending||pending||(state?.status&&state.status!=='idle'));
+   timer=setTimeout(()=>tick(seq),busy?400:2200);
+  }
  }
 }
 $('connect').onclick=()=>{ $('code').value=''; $('pair-error').hidden=true; show('pair'); };
@@ -811,13 +882,21 @@ $('photo-input').onchange=async event=>{
  preparingPhotos=false;draftPhotos();
  $('send-error').textContent=problem;$('send-error').hidden=!problem;
 };
-$('prompt').oninput=updateControls;
+const nativePromptSizing=CSS.supports('field-sizing','content');
+function fitPrompt(){
+ if(nativePromptSizing)return;
+ const prompt=$('prompt');prompt.style.height='';
+ if(prompt.value)prompt.style.height=`${prompt.scrollHeight+prompt.offsetHeight-prompt.clientHeight}px`;
+}
+function setPrompt(value){$('prompt').value=value;fitPrompt();}
+$('prompt').oninput=()=>{fitPrompt();updateControls();};
+if(!nativePromptSizing)window.addEventListener('resize',fitPrompt);
 $('compose').onsubmit=async event=>{
  event.preventDefault();if($('send').disabled)return;
  const input=$('prompt').value,text=input.trim(),target=active,seq=generation,previous=state,revision=photoRevision;
  const draft={text,previous,items:JSON.stringify(previous.items),until:Infinity};
- if(!previous.status||previous.status==='idle')pending=draft;
- sending=true;$('send-error').hidden=true;$('prompt').value='';
+ if(!previous.status||previous.status==='idle'){clearReply();pending=draft;}
+ sending=true;$('send-error').hidden=true;setPrompt('');
  updateControls();updateUsage();renderChat();
  if(pending)$('chat').scrollTop=$('chat').scrollHeight;
  try{
@@ -839,7 +918,7 @@ $('compose').onsubmit=async event=>{
  }catch(error){
   if(seq===generation&&paired&&revision===photoRevision){
    if(pending===draft)pending=undefined;
-   if(!$('prompt').value)$('prompt').value=input;
+   if(!$('prompt').value)setPrompt(input);
    $('send-error').textContent=error.status===413?'图片太大，请减少图片后重试。':errorMessage(error);$('send-error').hidden=false;
   }
  }finally{sending=false;updateControls();updateUsage();renderChat();}

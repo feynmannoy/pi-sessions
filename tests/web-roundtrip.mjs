@@ -111,7 +111,10 @@ try {
   await writeFile(join(process.env.PIS_SCREENSHOTS,filename),Buffer.from(data,'base64'));
  }
  await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
- if(lan)await call('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1});
+ if(lan){
+  await call('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1});
+  await call('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'no-preference'}]});
+ }
  if(lan){
   await until(()=>js(`!!document.querySelector('#connect:not([hidden])')`),'未配对首页');
   assert.equal(await js(`fetch('/api/workbench').then(r=>r.status)`),401);
@@ -238,7 +241,21 @@ try {
   assert.ok(!((await thread()).includes('PRIVATE-FIXTURE-THINKING')));
   assert.ok(await js(`!document.querySelector('#thread .tool-body').textContent.includes('"label"')`),'工具详情没有原始参数');
  }
- if(lan)await until(()=>js(`!!document.querySelector('[data-partial] strong')&&!!document.querySelector('[data-partial] table')`),'流式回复渲染加粗和表格');
+ if(lan){
+  const typed=`document.querySelector('[data-partial]')`;
+  await until(()=>js(`state.partial?.length===12`),'收到不足一窗的首批文字');
+  assert.equal(await js(`!!${typed}`),false,'首批文字先缓冲');
+  await until(()=>js(`state.partial?.length===36&&${typed}?.textContent.length>0`),'攒满一窗后开始显示');
+  const first=await js(`{window.replyNode=${typed};replyNode.textContent.length}`);
+  assert.ok(first<36,'不一次性显示整窗');
+  await until(()=>js(`${typed}===replyNode&&replyNode.textContent.length>${first}`),'没有新回包时在同一节点上继续输出');
+  await until(()=>js(`state.partial?.length===44`),'收到不足一窗的下一批文字');
+  assert.equal(await js(`${typed}?.textContent.length`),36,'缓冲用完后等下一窗，不按回包跳字');
+  await shot('pis-lan-buffered-reply.png');
+  await until(()=>js(`state.status==='idle'&&!state.partial`),'Pi 已完成回复');
+  assert.ok(await js(`${typed}?.textContent.startsWith('Pi fixture reply: from-chrome')`),'Pi 完成时仍从本地缓冲收尾');
+  await until(()=>js(`!${typed}&&!!document.querySelector('#thread .reply-turn:last-child .markdown table')`),'缓冲播完后渲染完整 Markdown');
+ }
  await until(async ()=>(await thread()).includes('Pi fixture reply: from-chrome'),'Chrome 收到同一 Pi 的回复');
  if(lan){
   await until(()=>js(`document.getElementById('context-percent').textContent==='5%'&&document.getElementById('cache-read').textContent==='1k'`),'上下文和缓存用量');
@@ -257,10 +274,15 @@ try {
   assert.equal(await js(`fetch(${JSON.stringify(imagePath.replace(/[^/]+$/,'missing'))}).then(r=>r.status)`),404,'图片接口不能用来访问其他文件');
   await js(`document.querySelector('${reply} .tool-image').scrollIntoView({block:'center'})`);
   await shot('pis-lan-image.png');
+  await js(`{const fetchPage=window.fetch;window.galleryRequests=0;window.snapshotRequests=0;window.fetch=(path,...args)=>{if(String(path).includes('/images/'))window.galleryRequests++;if(String(path)==='/api/windows/'+active.bridge)window.snapshotRequests++;return fetchPage(path,...args);};}`);
   await js(`document.querySelector('${reply} .photo-thumb').click()`);
   assert.equal(await js(`$('photo-viewer').open&&$('photo-large').src.endsWith(${JSON.stringify(imagePath)})`),true);
   assert.equal(await js(`getComputedStyle($('photo-viewer'),'::backdrop').backdropFilter`),'blur(12px)');
-  assert.ok(await js(`(() => {const a=$('photo-prev').getBoundingClientRect(), b=$('photo-next').getBoundingClientRect();return a.left<12 && b.right>innerWidth-12 && Math.abs(a.top+a.height/2-innerHeight/2)<1 && a.top===b.top && $('photo-viewer').querySelectorAll('button').length===2;})()`),'大图仅有两个靠边且垂直居中的箭头');
+  assert.ok(await js(`(() => {const a=$('photo-prev').getBoundingClientRect(), b=$('photo-next').getBoundingClientRect();return a.left<12 && b.right>innerWidth-12 && Math.abs(a.top+a.height/2-innerHeight/2)<1 && a.top===b.top && !$('photo-more').hidden;})()`),'大图保留居中的翻页箭头和显式加载入口');
+  assert.equal(await js('window.galleryRequests'),0,'点开实时图片不扫描会话相册');
+  await click('photo-more');
+  await until(()=>js(`$('photo-more').hidden`),'按需索引更早图片');
+  assert.equal(await js('window.galleryRequests'),1);
   await call('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:12,y:120}]});
   await call('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
   await until(()=>js(`!$('photo-viewer').open`),'点背景关闭大图');
@@ -268,7 +290,25 @@ try {
   const safePath=await js(`{const tool=document.querySelector('${reply} .tool-body');[tool.textContent,message(${JSON.stringify(kittyPath)},'').textContent,message(${JSON.stringify(kittyPath)},'','',true).textContent,message('/repo/src/web/lan.html','').textContent];}`);
   assert.ok(safePath[0].includes('验收 截屏.jpg')&&!safePath[0].includes('kitty-dropped-files'));
   assert.deepEqual(safePath.slice(1),['验收 截屏.jpg','','/repo/src/web/lan.html']);
+  await sleep(1500);
+  assert.ok(await js('window.snapshotRequests <= 1'),'空闲会话不再每 400 ms 拉取状态');
+  const promptHeight=()=>js(`$('prompt').offsetHeight`);
+  const singleLine=await promptHeight();
+  await input('prompt','第一行\n第二行\n第三行');
+  assert.ok(await promptHeight()>singleLine,'手机输入框随行数增高');
+  await shot('pis-lan-compose-mobile.png');
+  await call('Emulation.setDeviceMetricsOverride',{width:1024,height:768,deviceScaleFactor:1,mobile:false});
+  assert.ok(await promptHeight()>singleLine,'桌面输入框随行数增高');
+  await shot('pis-lan-compose-desktop.png');
+  await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
+  await input('prompt','测试\n'.repeat(30));
+  assert.ok(await js(`$('prompt').scrollHeight>$('prompt').clientHeight`),'输入达到上限后在框内滚动');
+  await gesture('#prompt','tap');
+  assert.equal(await js(`getComputedStyle($('prompt')).outlineStyle`),'none','触摸不会留下默认外框');
+  await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
+  assert.equal(await js(`document.activeElement===$('send')&&getComputedStyle($('send')).outlineStyle==='solid'`),true,'键盘 Tab 仍有焦点提示');
   await send('interrupt-this-round');
+  assert.equal(await promptHeight(),singleLine,'发送后缩回一行');
   await until(()=>js(`!!document.querySelector('#thread .reply-turn:last-child .tool-state.running')`),'Pi 忙时可追加');
   await attachPhotos(3);
   await js(`document.querySelector('#photo-draft .photo-remove').click()`);
@@ -277,7 +317,10 @@ try {
   await until(()=>js(`$('queue-status').textContent.includes('已排队')`),'Pi 已接受纯图片后续消息');
   assert.equal(await js(`!!document.querySelector('#thread .user-content .photo-thumb')`),false,'没有提前发送给 Pi');
   await send('next-in-queue');
-  await until(async()=>((await thread())||'').includes('Pi fixture reply: next-in-queue'),'两条追加消息依次完成',240);
+  await until(()=>js(`state.partial==='Pi fixture reply: next-in-queue'`),'短回复始终未填满一窗',240);
+  assert.equal(await js(`!!document.querySelector('[data-partial]')`),false,'短回复先不显示');
+  await until(()=>js(`state.status==='idle'&&!!document.querySelector('[data-partial]')`),'短回复结束后不用凑满就开始播放');
+  await until(async()=>((await thread())||'').includes('Pi fixture reply: next-in-queue'),'两条追加消息依次完成');
   assert.match(await thread(),/Pi fixture reply: images-only[\s\S]*Pi fixture reply: next-in-queue/);
   await until(()=>js(`document.querySelector('#thread .user-content .photo-stack .photo-front')?.naturalWidth`),'已发送两张图片堆叠显示');
   assert.equal(await js(`!!document.querySelector('#thread .user-content .photo-stack').closest('.user-content').querySelector('.message')`),false,'纯图消息不会出现 Pi 的缩放说明或空气泡');
@@ -374,6 +417,9 @@ try {
   await send('keep-this-reply');
   await until(async()=>(await thread())?.includes('Pi fixture reply: keep-this-reply'),'新会话已保存一轮');
   await until(()=>js(`document.getElementById('status').textContent==='已同步'`),'首轮结束');
+  const replyPhoto='#thread .reply-turn .tool-image img';
+  await js(`document.querySelector('${replyPhoto}')?.scrollIntoView({block:'center'})`);
+  await until(()=>js(`{const img=document.querySelector('${replyPhoto}');img?.naturalWidth>0&&img.getAttribute('src').startsWith('/api/windows/');}`),'Agent 通过 attach_image 发送的图片在运行会话可见');
   await send('interrupt-this-round');
   await until(async()=>(await thread())?.includes('interrupt-this-round'),'待中断消息已保存');
   assert.equal(await post(`/api/live/${created.id}`,{action:'close',interrupt:false}),409);
@@ -397,6 +443,7 @@ try {
   await js(`document.querySelector('#thread .tool-image').scrollIntoView({block:'center'})`);
   await until(()=>js(`{const imgs=[...document.querySelectorAll('#thread .tool-image img')];imgs.length===2&&imgs.every(img=>img.naturalWidth>0&&img.getAttribute('src').startsWith('/api/history/'));}`),'归档会话也能打开上传及工具返回的图片');
   assert.equal(await js(`fetch('/api/history/'+active.id+'/images').then(r=>r.json()).then(ids=>ids.length)`),2);
+  assert.ok(await js(`document.querySelector('${replyPhoto}')?.naturalWidth>0`),'Agent 附件在历史会话可见');
   await back();
   await gesture(row(archived.id),true);
   assert.ok(await revealed(archived.id));

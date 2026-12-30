@@ -613,14 +613,14 @@ fn gallery_index(path: &Path) -> io::Result<Vec<StoredPhoto>> {
                 .enumerate()
             {
                 if block["type"] == "toolCall"
-                    && block["name"] == "read"
+                    && matches!(block["name"].as_str(), Some("read" | "attach_image"))
                     && let Some(id) = block["id"].as_str()
                 {
                     calls.insert(id.to_owned(), (offset, index));
                 }
             }
-        } else if message["role"] == "toolResult"
-            && message["toolName"] == "read"
+        } else if (message["role"] == "pisImage"
+            || (message["role"] == "toolResult" && message["toolName"] == "read"))
             && let Some(id) = message["toolCallId"].as_str()
             && let Some((block, _)) = image_blocks(message).next()
         {
@@ -781,7 +781,7 @@ fn project_history(
                 });
             }
         }
-    } else if role == "toolResult"
+    } else if matches!(role, "toolResult" | "pisImage")
         && let Some(id) = message["toolCallId"].as_str()
     {
         if let Some(item) = items
@@ -790,16 +790,17 @@ fn project_history(
             .find(|item| item.tool.as_ref().is_some_and(|tool| tool.id == id))
             && let Some(tool) = &mut item.tool
         {
-            item.text = visible_text(&message["content"], 3000, None);
-            if tool.name == "read" {
-                item.image = message["content"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|block| block["type"] == "image")
-                    .filter_map(|block| serde_json::from_value::<Image>(block.clone()).ok())
-                    .find(Image::supported);
+            if (role == "toolResult" && tool.name == "read")
+                || (role == "pisImage" && tool.name == "attach_image")
+            {
+                item.image = image_blocks(message)
+                    .filter_map(|(_, block)| serde_json::from_value::<Image>(block.clone()).ok())
+                    .next();
             }
+            if role == "pisImage" {
+                return;
+            }
+            item.text = visible_text(&message["content"], 3000, None);
             tool.state = if message["isError"] == true {
                 "failed"
             } else {

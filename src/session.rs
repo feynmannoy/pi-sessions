@@ -461,7 +461,9 @@ pub(crate) fn visit_web_messages(
         }
         if let value @ Value::Object(_) = json(&line) {
             let mut entry = Entry::link(&value);
-            if value["type"] == "message" {
+            if value["type"] == "message"
+                || (value["type"] == "custom" && value["customType"] == "pis.image")
+            {
                 entry.message = Some(offset);
             }
             users.push(value["message"]["role"] == "user");
@@ -481,7 +483,7 @@ pub(crate) fn visit_web_messages(
         reader.seek(SeekFrom::Start(offset))?;
         line.clear();
         reader.read_until(b'\n', &mut line)?;
-        visit(user, offset, &json(&line)["message"]);
+        visit(user, offset, &web_message(json(&line)));
     }
     Ok(())
 }
@@ -492,7 +494,16 @@ pub(crate) fn web_message_at(path: &Path, offset: u64) -> io::Result<Value> {
     reader.seek(SeekFrom::Start(offset))?;
     let mut line = Vec::new();
     reader.read_until(b'\n', &mut line)?;
-    Ok(json(&line)["message"].take())
+    Ok(web_message(json(&line)))
+}
+
+#[cfg(unix)]
+fn web_message(mut entry: Value) -> Value {
+    if entry["type"] == "custom" && entry["customType"] == "pis.image" {
+        entry["data"].take()
+    } else {
+        entry["message"].take()
+    }
 }
 
 enum PreviewItem {
