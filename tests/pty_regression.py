@@ -58,7 +58,7 @@ print(json.dumps(dict(id=request['id'], type='response', success=True)), flush=T
 for path do mv "$path" "$PIS_TEST_ROOT/trashed.jsonl" || exit 1; done
 ''')
         trash.chmod(0o755)
-        self.env = {k: v for k, v in os.environ.items() if k not in ('TMUX', 'TMUX_PANE')}
+        self.env = {k: v for k, v in os.environ.items() if k not in ('TMUX', 'TMUX_PANE') and (not k.startswith('PIS_') or k == 'PIS_SCREENSHOTS')}
         self.env.update(TERM='xterm-256color', TMUX_TMPDIR=directory, PIS_TEST_ROOT=directory,
                         PATH=f'{self.root}/bin:{os.environ["PATH"]}')
         self.clients = []
@@ -129,6 +129,11 @@ for path do mv "$path" "$PIS_TEST_ROOT/trashed.jsonl" || exit 1; done
         pattern = r'Address: (https://127\.0\.0\.1:\d+)[\s\S]*?Pairing code: (\d{6})[\s\S]*?([0-9a-f]{32})[^\n]*\n[^0-9a-f\n]*([0-9a-f]{32})'
         return self.wait(lambda: re.search(pattern, self.screen())).groups()
 
+    def fake_branch(self, name='feature-test'):
+        git = self.root / 'a/.git'
+        git.mkdir(exist_ok=True)
+        (git / 'HEAD').write_text(f'ref: refs/heads/{name}\n')
+
     def session(self, text, filename='session.jsonl', cwd='a'):
         path = self.root / 'sessions' / filename
         path.write_text(json.dumps({'type': 'session', 'cwd': str(self.root / cwd)}) + '\n')
@@ -162,6 +167,7 @@ class Regression(unittest.TestCase):
         if not pathlib.Path(chrome).is_file():
             self.skipTest('Set CHROME_BIN to run the browser roundtrip')
         with Rig(self.directory.name) as rig:
+            rig.fake_branch()
             fixtures = pathlib.Path(__file__).resolve().parent
             stub = rig.root / 'bin/pi'
             stub.write_bytes((fixtures / 'web-pi-fixture.mjs').read_bytes())
@@ -190,6 +196,7 @@ class Regression(unittest.TestCase):
         if not pathlib.Path(chrome).is_file():
             self.skipTest('Set CHROME_BIN to run the browser roundtrip')
         with Rig(self.directory.name) as rig:
+            rig.fake_branch()
             fixtures = pathlib.Path(__file__).resolve().parent
             (rig.root / 'bin/pi').write_bytes((fixtures / 'web-pi-fixture.mjs').read_bytes())
             rig.env['PIS_WEB_BIND'] = '127.0.0.1'

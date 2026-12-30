@@ -15,6 +15,11 @@
 .panel,.activity-scroll,.tool-scroll{scrollbar-width:thin;scrollbar-color:transparent transparent}.panel:focus-visible,.activity-scroll:focus-visible,.tool-scroll:focus-visible,.shell [data-scrolling]{scrollbar-color:#9eb1c8 transparent}@media(hover:hover){.panel:hover:not(:has(.activity-scroll:hover)),.activity-scroll:hover:not(:has(.tool-scroll:hover)),.tool-scroll:hover{scrollbar-color:#aebed1 transparent}}@media(forced-colors:active){.panel,.activity-scroll,.tool-scroll{scrollbar-color:auto}}.activity-scroll:focus-visible,.tool-scroll:focus-visible{outline:2px solid var(--blue);outline-offset:-2px;border-radius:6px}
 .usage-bar{margin-bottom:8px;padding:0 2px;color:var(--muted);font-size:.75rem;line-height:1.4}.usage-bar dl{margin:0;display:flex;align-items:center;flex-wrap:wrap;gap:3px 12px;min-height:17px}.usage-bar dl>div,.usage-bar dd{display:flex;align-items:center;gap:5px;white-space:nowrap}.usage-bar dd{margin:0;font-variant-numeric:tabular-nums;color:#263e5b;font-weight:650}.usage-bar dd[data-pending]{color:var(--muted);font-weight:400}#usage-context{margin-inline-end:auto}#usage-cache{border-inline-start:1px solid var(--line);padding-inline-start:10px}.context-meter{width:21px;height:3px;border-radius:3px;background:#dbe5f1;overflow:hidden}.context-meter::before{content:'';display:block;width:var(--used,0%);height:100%;background:#476fa6;border-radius:inherit}.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 @media(max-width:600px){.compose textarea{resize:none}}@media(max-width:350px){.usage-bar dl{column-gap:9px}.context-meter{width:16px}#usage-cache{padding-inline-start:7px}}
+.event.mine{grid-template-columns:minmax(0,1fr) 36px;justify-items:stretch;gap:10px;align-items:start}.event.mine .avatar{grid-column:2;grid-row:1}.event.mine .message{grid-column:1;grid-row:1;justify-self:end}.reply-turn{display:flex;flex-direction:column;align-items:stretch;gap:10px}.reply-turn>*:not(.avatar){width:100%;min-width:0}.reply-turn .activity{margin:0}.avatar{display:block;width:36px;height:36px;border-radius:10px;object-fit:cover;background:var(--soft);outline:1px solid #1b293a15;outline-offset:-1px}
+.statusbar{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0;margin-bottom:5px;padding:0 7px;border-radius:8px;background:var(--soft);color:var(--muted);font:.75rem/1.3 var(--mono);font-variant-numeric:tabular-nums;white-space:nowrap}.statusbar .location,.statusbar .runtime,.statusbar .usage{display:flex;align-items:center;gap:6px;min-width:0}.statusbar .location{flex:0 1 auto}.statusbar .runtime{flex:0 1 auto}.statusbar .path,.statusbar #current-model{min-width:0;overflow:hidden;text-overflow:ellipsis}.statusbar .path{color:#263e5b}.statusbar .git{display:inline-flex;align-items:center;gap:3px;flex:none}.statusbar .git .icon{width:12px;height:12px}.statusbar .usage{flex:none}.statusbar .usage>span+span::before{content:'·';margin-inline-end:6px}#context-percent[data-level=warning]{color:#946400}#context-percent[data-level=danger]{color:#a72d25}
+.model-trigger{display:inline-flex;align-items:center;gap:4px;min-width:0;min-height:44px;border:0;border-radius:5px;padding:0 4px;background:none;color:var(--blue);font:inherit;text-align:left}.model-trigger:hover:not(:disabled){background:#dce8f9}.model-trigger:focus-visible{outline-offset:-2px}.model-trigger:disabled{color:var(--muted);cursor:not-allowed}.model-trigger #thinking-level{flex:none;color:var(--muted)}.model-trigger .icon{width:12px;height:12px;flex:none}
+.model-picker{position:fixed;inset:auto;margin:0;width:min(352px,calc(100% - 2 * var(--pad)));max-height:min(60dvh,calc(100dvh - 140px));overflow:auto;padding:10px;background:white;border:1px solid var(--line);border-radius:14px;box-shadow:0 8px 22px #1b293a1a;color:inherit}.model-picker:popover-open{display:block}.model-picker header{padding:3px 7px 9px}.model-picker h2{font-size:1rem;line-height:1.35}.model-picker header p{font-size:.8125rem;color:var(--muted);margin-top:2px}.model-option{width:100%;justify-content:space-between;text-align:left;border-color:transparent;padding:0 10px;font-size:.875rem;font-weight:650;gap:8px;overflow-wrap:anywhere}.model-option[aria-pressed=true]{background:var(--soft);color:var(--blue)}.model-option[aria-pressed=false] .icon{visibility:hidden}.model-option .icon{width:16px;height:16px}
+@media(max-width:460px){.statusbar .cache{display:none}}@media(max-width:360px){.statusbar{font-size:.6875rem;gap:4px;padding-inline:6px}.statusbar .location,.statusbar .runtime{gap:4px}.model-trigger{gap:3px;padding-inline:2px}}
 </style>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
  <symbol id="i-pi" viewBox="0 0 24 24"><path d="M4 8h16M9 8v4c0 3-1 4-3 5m8-9v7c0 2 3 3 4 0"/></symbol>
@@ -29,6 +34,7 @@
  <symbol id="i-link" viewBox="0 0 24 24"><path d="m10 14 4-4m-6 6-1 1a3 3 0 0 1-4-4l4-4a3 3 0 0 1 4 0m2 6a3 3 0 0 0 4 0l4-4a3 3 0 0 0-4-4l-1 1"/></symbol>
  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
  <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 4v14m-5-5 5 5 5-5"/></symbol>
+ <symbol id="i-git" viewBox="0 0 24 24"><path d="M6 8v8m0 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4Zm0-8a2 2 0 1 0 0-4 2 2 0 0 0 0 4Zm0 6h5a6 6 0 0 0 6-6m0 0a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z"/></symbol>
  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5"/></symbol>
 </svg>
 <div class="shell">
@@ -55,12 +61,18 @@
   <p class="notice" id="chat-note" hidden></p><div id="thread"></div>
  </main>
  <footer class="compose" id="composer" hidden>
-  <div class="usage-bar" role="status" aria-label="模型用量"><dl>
-   <div id="usage-context" hidden><dt>上下文</dt><dd><span class="context-meter" aria-hidden="true"></span><span id="context-percent"></span></dd></div>
-   <div><dt>本轮</dt><dd id="usage-total" data-pending>未上报</dd></div>
-   <div id="usage-cache" hidden><dt title="缓存读取">缓存</dt><dd id="cache-read"></dd></div>
-  </dl></div>
+  <div class="statusbar" aria-label="会话状态">
+   <div class="location"><span class="path" id="location-project" hidden></span><span class="git" id="location-branch" hidden><svg class="icon" aria-hidden="true"><use href="#i-git"/></svg><span id="branch-name"></span></span></div>
+   <div class="runtime">
+    <button class="model-trigger" type="button" id="switch-model" popovertarget="model-picker" aria-haspopup="dialog" aria-label="切换模型" hidden><span id="current-model"></span><span id="thinking-level"></span><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></button>
+    <div class="usage" id="status-usage" role="status" aria-label="模型用量" hidden><span id="context" hidden>ctx <span id="context-percent"></span></span><span id="cache" class="cache" hidden>cache <span id="cache-read"></span></span></div>
+   </div>
+  </div>
   <form id="compose"><textarea id="prompt" aria-label="给 Pi 发消息" placeholder="给 Pi 发消息…" rows="1" required disabled></textarea><button class="btn primary" id="send" disabled>发送</button><button type="button" class="btn" id="stop" hidden>停止</button></form>
+  <section id="model-picker" class="model-picker" popover aria-labelledby="model-title">
+   <header><h2 id="model-title">切换模型</h2><p>只影响当前窗口。</p></header>
+   <div id="model-options"></div>
+  </section>
   <p class="sr-only" id="status" role="status"></p><p class="error" id="send-error" role="alert" hidden></p>
  </footer>
 </div>

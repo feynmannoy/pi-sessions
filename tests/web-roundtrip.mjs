@@ -72,7 +72,7 @@ try {
  const listing=()=>js(`fetch('/api/workbench').then(r=>r.json())`);
  const post=(path,data)=>js(`fetch(${JSON.stringify(path)},{method:'POST',headers:{'Content-Type':'application/json'},body:${JSON.stringify(JSON.stringify(data))}}).then(r=>r.status)`);
  const input=(id,value)=>js(`{const input=document.getElementById(${JSON.stringify(id)});input.value=${JSON.stringify(value)};input.dispatchEvent(new Event('input'));}`);
- const send=async text=>{await until(()=>js(`!document.getElementById('prompt').disabled`),'输入框可用');await input('prompt',text);await click('send');};
+ const send=async text=>{await until(()=>js(`!document.getElementById('prompt').disabled`),'输入框可用');await input('prompt',text);await until(()=>js(`!document.getElementById('send').disabled&&!document.getElementById('send').hidden`),'发送按钮可用');await click('send');};
  const row=id=>`[data-id="${id}"]`;
  const rowClick=id=>js(`document.querySelector(${JSON.stringify(row(id))}).click()`);
  async function gesture(selector, swipe=false){
@@ -130,6 +130,37 @@ try {
   error.message+=`；当前页面：${await js(`document.querySelector('main:not([hidden])')?.textContent.trim()`)}`;
   throw error;
  }
+ if(lan){
+  assert.equal(await js(`document.getElementById('subtitle').textContent`),'','会话标题下不显示目录');
+  assert.ok(await js(`!document.querySelector('#thread .activity h3')`),'不显示处理过程标题');
+  assert.ok(await js(`(()=>{const a=document.querySelector('#thread .reply-turn'),avatar=a.querySelector('.avatar').getBoundingClientRect(),activity=a.querySelector('.activity').getBoundingClientRect(),message=a.querySelector('.message').getBoundingClientRect();return Math.abs(activity.left-avatar.left)<1&&Math.abs(message.left-avatar.left)<1&&activity.top>=avatar.bottom+4})()`),'处理过程和回复顶格并留出间距');
+  assert.equal(await js(`(()=>{const imgs=[...document.querySelectorAll('img.avatar')];return imgs.length>=2&&imgs.every(img=>img.complete&&img.naturalWidth>0)&&imgs.some(img=>img.getAttribute('src')==='/avatars/user.jpg')&&imgs.some(img=>img.getAttribute('src')==='/avatars/pi.jpg')&&!document.querySelector('#thread .byline')})()`),true,'消息显示双方头像且不显示你/Pi 标签');
+  await until(()=>js(`document.getElementById('current-model').textContent==='fixture-model-a'&&document.getElementById('thinking-level').textContent==='med'&&document.getElementById('location-project').textContent==='a'&&document.getElementById('branch-name').textContent==='feature-test'&&document.getElementById('context-percent').textContent==='5%'&&document.getElementById('cache-read').textContent==='1k'`),'状态栏显示目录、分支、模型和上下文');
+  const statusbarOneLine=()=>js(`(()=>{const bar=document.querySelector('.statusbar'),items=[...bar.querySelectorAll('#location-project,#location-branch,#switch-model,#thinking-level,#context')].filter(el=>el.getClientRects().length),centers=items.map(el=>{const r=el.getBoundingClientRect();return r.top+r.height/2});return bar.getBoundingClientRect().height<=50&&bar.scrollHeight<=bar.clientHeight+1&&Math.max(...centers)-Math.min(...centers)<1.5&&items.every(el=>el.getBoundingClientRect().right<=innerWidth)&&document.documentElement.scrollWidth<=innerWidth})()`);
+  assert.ok(await statusbarOneLine(),'状态栏保持单行');
+  await call('Emulation.setDeviceMetricsOverride',{width:320,height:640,deviceScaleFactor:1,mobile:true});
+  assert.ok(await statusbarOneLine(),'窄屏状态栏保持单行');
+  await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
+  const summaryText=index=>js(`document.querySelectorAll('#thread details.tool')[${index}].querySelector('summary').textContent`);
+  assert.ok((await summaryText(0)).includes('读取 lan.html'));
+  assert.ok(!(await summaryText(0)).includes('src/web'));
+  assert.ok(!(await summaryText(1)).includes('cargo'));
+  assert.ok(await js(`!document.querySelector('#thread .tool-sub')`),'工具折叠行不显示小字');
+  await js(`document.querySelectorAll('#thread details.tool')[0].querySelector('summary').click();document.querySelectorAll('#thread details.tool')[1].querySelector('summary').click();`);
+  assert.ok(await js(`(()=>{const d=document.querySelectorAll('#thread details.tool');return d[0].open&&d[0].querySelector('.tool-body').textContent.includes('/repo/src/web/lan.html')&&d[1].open&&d[1].querySelector('.tool-body').textContent.includes('$ cargo fmt --check')})()`),'工具展开后仍可查看完整路径和命令');
+  await click('switch-model');
+  await until(()=>js(`document.getElementById('model-picker').matches(':popover-open')`),'模型列表打开');
+  assert.equal(await js(`[...document.querySelectorAll('.model-option')].map(b=>b.textContent.trim()+'|'+b.getAttribute('aria-pressed')).join(',')`),'Fixture Model A|true,Fixture Model B|false');
+  assert.ok(await js(`(()=>{const p=document.getElementById('model-picker').getBoundingClientRect(),c=document.getElementById('composer').getBoundingClientRect();return p.bottom<=c.top+1&&p.left>=0&&p.right<=innerWidth&&p.top>=0})()`),'模型列表位于输入区上方');
+  await js(`document.querySelectorAll('.model-option')[1].click()`);
+  await until(()=>js(`document.getElementById('current-model').textContent==='fixture-model-b'`),'模型切换生效');
+  assert.equal(await js(`document.getElementById('switch-model').getAttribute('aria-label')`),'切换模型，当前模型 fixture-model-b，思考档位 medium');
+  assert.equal(await js(`document.getElementById('model-picker').matches(':popover-open')`),false);
+  assert.equal((await js(`fetch('/api/windows/'+active.bridge).then(r=>r.json())`)).model.id,'fixture-model-b');
+  const thresholds=await js(`(()=>{const v=document.getElementById('context-percent'),out=[];for(const tokens of [200000,200001,400000,447499,447500,450000]){state.usage.contextTokens=tokens;updateUsage();out.push([v.textContent,v.dataset.level,getComputedStyle(v).color,getComputedStyle(v).fontWeight]);}state.usage.contextTokens=25700;updateUsage();return out})()`);
+  assert.deepEqual(thresholds,[['40%','normal','rgb(83, 100, 120)','400'],['40%','warning','rgb(148, 100, 0)','400'],['80%','warning','rgb(148, 100, 0)','400'],['89%','warning','rgb(148, 100, 0)','400'],['90%','danger','rgb(167, 45, 37)','400'],['90%','danger','rgb(167, 45, 37)','400']],'上下文超过 200k 变黄色，按终端逻辑四舍五入到 90% 时变红且数字保持细体');
+  assert.equal(await js(`document.getElementById('context').title`),'上下文：25.7k / 500k');
+ }
  await send('from-chrome');
  if(lan){
   await until(()=>js(`document.querySelector('#thread .reply-turn:last-child .phase')?.textContent.includes('正在思考')&&!document.querySelector('#composer .spin')`),'思考反馈位于回复里');
@@ -151,8 +182,8 @@ try {
  }
  await until(async ()=>(await thread()).includes('Pi fixture reply: from-chrome'),'Chrome 收到同一 Pi 的回复');
  if(lan){
-  await until(()=>js(`document.getElementById('usage-total').textContent==='2k'&&document.getElementById('cache-read').textContent==='1k'&&document.getElementById('context-percent').textContent==='25%'`),'本轮含多次模型调用的真实用量');
-  assert.ok(await js(`document.querySelector('.usage-bar').getBoundingClientRect().bottom<=document.getElementById('compose').getBoundingClientRect().top`));
+  await until(()=>js(`document.getElementById('context-percent').textContent==='5%'&&document.getElementById('cache-read').textContent==='1k'`),'上下文和缓存用量');
+  assert.ok(await js(`document.querySelector('.statusbar').getBoundingClientRect().bottom<=document.getElementById('compose').getBoundingClientRect().top`));
   await send('abort-web-round');
   await until(()=>js(`!document.getElementById('stop').hidden&&!!document.querySelector('#thread .reply-turn:last-child .tool-state.running')`),'执行中可从网页停止');
   const windowId=await js('active.bridge');

@@ -1,11 +1,60 @@
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
+import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 type Tool = { id: string; name: string; args: string; progress: string; state: "queued" | "running" | "done" | "failed" | "unfinished" };
 type Item = { kind: "user" | "assistant" | "tool"; text: string; tool?: Tool };
 type Usage = { total: number; cache: number };
+type ModelInfo = { provider: string; id: string; name: string };
+type ToolModel = { provider: string; id: string; name?: string };
+
+function modelInfo(model: ToolModel | undefined): ModelInfo | undefined {
+	if (!model || typeof model.provider !== "string" || typeof model.id !== "string") return;
+	return { provider: model.provider, id: model.id, name: typeof model.name === "string" && model.name ? model.name : model.id };
+}
+
+function availableModels(ctx: ExtensionContext): ModelInfo[] {
+	const scoped = ctx.scopedModels?.map(entry => entry.model) ?? [];
+	const models = scoped.length ? scoped : ctx.modelRegistry?.getAvailable?.() ?? [];
+	const seen = new Set<string>(), result: ModelInfo[] = [];
+	for (const model of [ctx.model, ...models]) {
+		const info = modelInfo(model as ToolModel | undefined);
+		if (!info) continue;
+		const key = `${info.provider}/${info.id}`;
+		if (!seen.has(key)) { seen.add(key); result.push(info); }
+	}
+	return result;
+}
+
+let branchCwd = "", branchAt = 0, branchValue: string | undefined;
+function gitBranch(cwd: string): string | undefined {
+	const now = Date.now();
+	if (cwd === branchCwd && now - branchAt < 1500) return branchValue;
+	branchCwd = cwd; branchAt = now; branchValue = undefined;
+	let dir = resolve(cwd);
+	for (;;) {
+		try {
+			const marker = readFileSync(join(dir, ".git"), "utf8").trim();
+			if (marker.startsWith("gitdir:")) {
+				const head = readFileSync(join(resolve(dir, marker.slice(7).trim()), "HEAD"), "utf8").trim();
+				branchValue = head.startsWith("ref: refs/heads/") ? head.slice(16) : head.slice(0, 7);
+				break;
+			}
+		} catch {}
+		try {
+			const head = readFileSync(join(dir, ".git", "HEAD"), "utf8").trim();
+			branchValue = head.startsWith("ref: refs/heads/") ? head.slice(16) : head.slice(0, 7);
+			break;
+		} catch {}
+		const parent = dirname(dir);
+		if (parent === dir) break;
+		dir = parent;
+	}
+	branchValue = branchValue || undefined;
+	return branchValue;
+}
 type Message = { role: string; content?: unknown; toolCallId?: string; isError?: boolean; usage?: { totalTokens?: number; cacheRead?: number }; stopReason?: string };
 function addUsage(sum: Usage, message: Message) {
 	const total = message.usage?.totalTokens, cache = message.usage?.cacheRead;
@@ -100,11 +149,15 @@ export default function (pi: ExtensionAPI) {
 			return;
 		}
 		const running = items.flatMap(({tool}) => tool?.state === "running" ? [tool.name] : []);
-		const context = phase === "idle" ? ctx.getContextUsage?.()?.percent : undefined;
+		const contextUsage = phase === "idle" ? ctx.getContextUsage?.() : undefined;
+		const context = contextUsage?.percent ?? undefined;
+		const contextTokens = typeof contextUsage?.tokens === "number" ? contextUsage.tokens : undefined;
+		const contextWindow = typeof contextUsage?.contextWindow === "number" && contextUsage.contextWindow > 0 ? contextUsage.contextWindow : undefined;
 		write({type:"state",snapshot:{session:ctx.sessionManager.getSessionId(),title:pi.getSessionName() ?? "未命名会话",
 			window:process.env.PIS_WEB_WINDOW,file:ctx.sessionManager.getSessionFile(),updated,directory:ctx.cwd,items,status:running.length ? `tool:${running.join("、")}` : phase,partial,
 			round,partialProgress,thinkingSeconds:phase === "thinking" && thinkingAt ? Math.floor((Date.now()-thinkingAt)/1000) : undefined,
-			usage:{...(usage.total ? {total:usage.total,cache:usage.cache || undefined} : {}),context}}});
+			model:modelInfo(ctx.model as ToolModel | undefined),models:availableModels(ctx),thinkingLevel:pi.getThinkingLevel?.() ?? ctx.thinkingLevel ?? "",branch:gitBranch(ctx.cwd),
+			usage:{...(usage.total ? {total:usage.total,cache:usage.cache || undefined} : {}),context,contextTokens,contextWindow}}});
 	}
 	function reconcile(next: ExtensionContext) {
 		ctx = next; sessionId = next.sessionManager.getSessionId(); partial = partialProgress = ""; phase = "idle"; busyUntil = 0;
@@ -142,6 +195,19 @@ export default function (pi: ExtensionAPI) {
 			try { pi.setSessionName(request.name); publish(); ack(); } catch { ack("Pi 没有保存会话名。"); }
 			return;
 		}
+		if (request.type === "set_model") {
+			if (!ctx.isIdle() || phase !== "idle" || Date.now() < busyUntil) return ack("Pi 正在处理消息，请等本轮结束。");
+			if (typeof request.provider !== "string" || typeof request.id !== "string") return ack("模型信息无效。");
+			const scoped = ctx.scopedModels?.map(entry => entry.model) ?? [];
+			const models = scoped.length ? scoped : ctx.modelRegistry?.getAvailable?.() ?? [];
+			const model = models.find(item => item?.provider === request.provider && item?.id === request.id);
+			if (!model) return ack("这个模型当前不可用。");
+			pi.setModel(model).then(ok => {
+				if (!ok) return ack("Pi 无法使用这个模型，请检查凭据。");
+				publish(); ack();
+			}, () => ack("切换模型失败。"));
+			return;
+		}
 		if (request.type === "abort") {
 			if (request.round !== round || !round || ctx.isIdle()) return ack("这轮回复已结束。");
 			if (!stopping) {
@@ -170,6 +236,8 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_start", (_event,next) => reconcile(next));
 	pi.on("session_tree", (_event,next) => reconcile(next));
 	pi.on("session_info_changed", () => publish());
+	pi.on("model_select", (_event,next) => { ctx = next; publish(); });
+	pi.on("thinking_level_select", (_event,next) => { ctx = next; publish(); });
 	pi.on("session_shutdown", () => { closed = true; clearTimeout(retry); clearTimeout(timer); socket?.destroy(); });
 	pi.on("agent_start", () => { round++; stopping = false; thinkingAt = 0; usage = {total:0,cache:0}; updated = Date.now(); phase = "working"; publish(); });
 	pi.on("agent_settled", (_event,next) => {

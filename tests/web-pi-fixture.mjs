@@ -31,8 +31,14 @@ appendFileSync(join(process.env.PIS_TEST_ROOT,'web-launches'),path+'\n');
 const bridge = args.find(path => path.endsWith('/web-bridge.ts'));
 const handlers = new Map();
 let working = false, controller;
+const models = [
+ {provider:'fixture',id:'fixture-model-a',name:'Fixture Model A'},
+ {provider:'fixture',id:'fixture-model-b',name:'Fixture Model B'},
+];
+let model = models[0], thinkingLevel = 'medium';
 const ctx = {cwd:process.cwd(), sessionManager:{getSessionId:()=>header.id??path,getSessionFile:()=>path,getBranch:()=>branch},
- isIdle:()=>!working, getContextUsage:()=>({percent:25}), abort:()=>controller?.abort()};
+ isIdle:()=>!working, model, thinkingLevel, modelRegistry:{getAvailable:()=>models},
+ getContextUsage:()=>({tokens:25700,contextWindow:500000,percent:5.14}), abort:()=>controller?.abort()};
 const emit = (type,event = {}) => handlers.get(type)?.(event,ctx);
 const commit = message => {
  append({type:'message',message}); emit('message_end',{message});
@@ -47,7 +53,11 @@ async function prompt(text) {
  const progress={type:'text',phase:'commentary',text:'正在检查网页回复的位置。'};
  emit('message_update',{message:{...thinking,content:[...thinking.content,progress]},assistantMessageEvent:{type:'text_delta'}});
  if(text==='from-chrome')await sleep(550);
- const tools=['fixture-tool-a','fixture-tool-b'].map(name=>({type:'toolCall',id:randomUUID(),name,arguments:{label:name}}));
+ const tools=[
+  {name:'read',arguments:{path:'/repo/src/web/lan.html'}},
+  {name:'bash',arguments:{command:'cargo fmt --check'}},
+  ...['fixture-tool-a','fixture-tool-b'].map(name=>({name,arguments:{label:name}})),
+ ].map(({name,arguments:args})=>({type:'toolCall',id:randomUUID(),name,arguments:args}));
  commit({...thinking,content:[...thinking.content,progress,...tools],usage:{totalTokens:1600,cacheRead:1000}});
  for (const {id,name,arguments:args} of tools) emit('tool_execution_start',{toolCallId:id,toolName:name,args});
  await sleep(100);
@@ -70,7 +80,9 @@ async function prompt(text) {
 if (bridge) {
  const {default:attach} = await import(pathToFileURL(bridge));
  attach({on:(name,handler)=>handlers.set(name,handler),getSessionName:()=>title??(supplied?'Bridge fixture':undefined),
-  setSessionName:name=>{title=name;append({type:'session_info',name});emit('session_info_changed');},sendUserMessage:text=>void prompt(text)});
+  setSessionName:name=>{title=name;append({type:'session_info',name});emit('session_info_changed');},sendUserMessage:text=>void prompt(text),
+  getThinkingLevel:()=>thinkingLevel,
+  setModel:async next=>{if(!next)return false;const previous=model;model=next;ctx.model=next;emit('model_select',{model:next,previousModel:previous,source:'set'});return true;}});
 }
 execFileSync('tmux',['set-option','-w','-t',process.env.TMUX_PANE,'@pis-file',path]);
 emit('session_start'); console.log('PI web fixture ready');

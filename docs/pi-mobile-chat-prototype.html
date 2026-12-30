@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>pis · 会话 UI 原型</title>
+<style>
+:root{font:16px/1.55 system-ui,sans-serif;color:#1b293a;background:#f0f4f8;--paper:#fbfcfe;--line:#dce4ed;--soft:#edf3fb;--ink:#244f92;--muted:#536478;--green:#21634c;--pad:clamp(14px,4vw,28px);--mono:ui-monospace,SFMono-Regular,Consolas,monospace}
+*{box-sizing:border-box}body,h1,h2,p,dl,dd{margin:0}button,textarea{font:inherit;color:inherit}button{cursor:pointer}button:disabled{cursor:not-allowed}::selection{background:#d8e7ff}:focus-visible{outline:2px solid #3b68a9;outline-offset:2px}
+.shell{height:100dvh;max-width:680px;margin:auto;background:var(--paper);display:flex;flex-direction:column}
+.bar,.compose{background:white;padding-inline:var(--pad)}
+.bar{display:flex;align-items:center;justify-content:space-between;gap:10px;border-bottom:1px solid var(--line);padding-block:calc(12px + env(safe-area-inset-top)) 12px}
+h1{font-size:1.125rem;line-height:1.35}
+.badge{flex:none;border:1px solid var(--line);border-radius:999px;padding:4px 9px;font-size:.75rem;color:var(--muted)}
+.thread{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-color:#a8b9ce transparent;padding:24px var(--pad)}
+.turn{display:grid;grid-template-columns:36px minmax(0,1fr);align-items:start;gap:10px;margin-bottom:24px}
+.turn.mine{grid-template-columns:minmax(0,1fr) 36px}.mine .avatar{grid-column:2;grid-row:1}.mine .copy{grid-column:1;grid-row:1;justify-self:end;text-align:right;max-width:min(100%,52ch)}.turn:not(.mine){display:flex;flex-direction:column;align-items:stretch;gap:10px}.turn:not(.mine)>.copy{width:100%}
+.avatar{width:36px;height:36px;border-radius:10px;object-fit:cover;background:var(--soft);outline:1px solid #1b293a15;outline-offset:-1px}
+.message{font-size:.9375rem;max-width:65ch;white-space:pre-wrap;overflow-wrap:anywhere}
+.mine .message{text-align:left;background:#e6eefb;border-radius:12px 12px 4px 12px;padding:8px 12px}
+.activity{margin:0 0 12px;color:var(--muted)}
+.activity-scroll{max-block-size:min(20rem,46dvh);overflow-y:auto;overscroll-behavior-y:contain;padding:2px;scrollbar-width:thin;scrollbar-color:#a8b9ce transparent}
+.track{position:relative}.track::before{content:'';position:absolute;inset:14px auto 13px 12px;width:1px;background:var(--line);pointer-events:none}
+.activity-note,.tool{position:relative}.activity-note{padding:5px 3px 5px 29px;font-size:.875rem;overflow-wrap:anywhere}
+.activity-note::before{content:'';position:absolute;inset:11px auto auto 7px;width:5px;height:5px;border:3px solid var(--paper);border-radius:50%;background:#68778b;box-sizing:content-box}
+.phase{color:var(--ink)}.phase::before{background:var(--ink)}
+summary{display:grid;grid-template-columns:20px minmax(0,1fr) auto 12px;align-items:center;gap:7px;min-height:44px;padding:4px 3px;cursor:pointer;list-style:none;border-radius:7px;font-size:.875rem;font-weight:650;color:#1b293a}
+summary::-webkit-details-marker{display:none}summary:focus-visible{outline-offset:-2px}summary:hover{background:var(--soft)}.state{display:flex;align-items:center;gap:4px;color:var(--green);font-size:.75rem;white-space:nowrap}
+.icon{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.tool-mark{display:grid;place-items:center;width:20px;height:24px;background:var(--paper);color:var(--ink)}.tool-mark .icon{width:16px}.state .icon,.chevron{width:12px}.chevron{transform:rotate(-90deg)}details[open] .chevron{transform:none}
+.tool-body{margin:0 2px 6px 29px;padding:7px 9px;border-radius:10px;background:#f1f5fa}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:0;font: .8125rem/1.5 var(--mono)}
+.compose{position:relative;flex:none;border-top:1px solid var(--line);padding-block:8px max(10px,env(safe-area-inset-bottom))}
+form.compose-form{display:flex;align-items:center;gap:8px}
+.statusbar{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0;margin-bottom:5px;padding:0 7px;border-radius:8px;background:#edf3fb;color:var(--muted);font:.75rem/1.3 var(--mono);font-variant-numeric:tabular-nums;white-space:nowrap}
+.location,.runtime,.usage{display:flex;align-items:center;gap:6px;min-width:0}.location{flex:0 1 auto}.runtime{flex:0 1 auto}.path,#current{min-width:0;overflow:hidden;text-overflow:ellipsis}.path{color:#263e5b}.git{display:inline-flex;align-items:center;gap:3px;flex:none}.git .icon{width:12px;height:12px}.usage{flex:none}.usage>span+span::before{content:'·';margin-inline-end:6px}
+#ctx-value[data-level="warning"]{color:#946400}#ctx-value[data-level="danger"]{color:#a72d25}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:44px;min-width:44px;border:1px solid var(--line);border-radius:10px;background:white;padding:0 10px;font-size:.875rem;font-weight:650}
+.btn:hover{background:var(--soft)}.model-trigger{display:inline-flex;align-items:center;gap:4px;min-width:0;min-height:44px;border:0;border-radius:5px;padding:0 4px;background:none;color:var(--ink);font:inherit;text-align:left}.model-trigger:hover{background:#dce8f9}.model-trigger:focus-visible{outline-offset:-2px}#effort{flex:none;color:var(--muted)}.model-trigger .icon{width:12px;height:12px}.btn.primary{background:var(--ink);color:white;border-color:transparent}.btn.primary:not(:disabled):hover{background:#193c72}.btn.primary:disabled{background:#e9eff6;color:var(--muted)}
+textarea{flex:1;min-width:0;min-height:44px;height:44px;max-height:7rem;resize:vertical;border:1px solid #bfcede;border-radius:10px;background:var(--paper);padding:10px;line-height:1.35;caret-color:var(--ink)}textarea::placeholder{color:var(--muted)}
+#models{position:fixed;inset:auto auto calc(var(--footer-height,114px) + 8px) max(var(--pad),calc((100% - 680px)/2 + var(--pad)));margin:0;width:min(352px,calc(100% - 2 * var(--pad)));max-height:calc(100dvh - var(--footer-height,114px) - 16px);overflow:auto;padding:10px;background:white;border:1px solid var(--line);border-radius:14px;box-shadow:0 8px 22px #1b293a1a;color:inherit}
+#models h2{font-size:1rem}#models p{font-size:.8125rem;color:var(--muted);margin-top:2px}#models header{padding:3px 7px 9px}
+.model-option{width:100%;justify-content:space-between;text-align:left;border-color:transparent}.model-option[aria-pressed=true]{background:var(--soft);color:var(--ink)}.model-option[aria-pressed=false] .icon{visibility:hidden}
+@media(max-width:600px){textarea{resize:none}}
+@media(max-width:460px){.cache{display:none}}
+@media(max-width:360px){.statusbar{font-size:.6875rem;gap:4px}.location,.runtime{gap:4px}.model-trigger{gap:3px;padding-inline:2px}}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+ <symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+ <symbol id="term" viewBox="0 0 24 24"><path d="m5 6 5 5-5 5m8 1h6"/></symbol>
+ <symbol id="file" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v5h4M9 12h6m-6 4h6"/></symbol>
+ <symbol id="git" viewBox="0 0 24 24"><path d="M6 8v8m0 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4Zm0-8a2 2 0 1 0 0-4 2 2 0 0 0 0 4Zm0 6h5a6 6 0 0 0 6-6m0 0a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z"/></symbol>
+ <symbol id="check" viewBox="0 0 24 24"><path d="m5 12 4 4 10-10"/></symbol>
+</svg>
+<div class="shell">
+ <header class="bar"><h1>调整手机会话界面</h1><span class="badge">交互原型</span></header>
+ <main class="thread" aria-label="对话记录" tabindex="0">
+  <div id="turns" aria-live="polite">
+   <article class="turn mine" aria-label="你的消息"><img class="avatar" src="data:image/jpeg;base64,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" alt="" width="36" height="36"><div class="copy"><p class="message">帮我检查一下会话页的改动。</p></div></article>
+   <article class="turn" aria-label="Pi 的回复"><img class="avatar" src="data:image/jpeg;base64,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" alt="" width="36" height="36"><div class="copy">
+    <section class="activity" aria-label="处理过程">
+     <div class="activity-scroll" tabindex="0" aria-label="思考和工具调用"><div class="track">
+      <p class="activity-note phase">思考了 2 秒</p>
+      <p class="activity-note">先看会话页当前结构，再检查格式。</p>
+      <details class="tool">
+       <summary><span class="tool-mark"><svg class="icon" aria-hidden="true"><use href="#file"/></svg></span><span>读取 lan.html</span><span class="state"><svg class="icon" aria-hidden="true"><use href="#check"/></svg>完成</span><svg class="icon chevron" aria-hidden="true"><use href="#down"/></svg></summary>
+       <div class="tool-body"><pre>src/web/lan.html</pre></div>
+      </details>
+      <details class="tool">
+       <summary><span class="tool-mark"><svg class="icon" aria-hidden="true"><use href="#term"/></svg></span><span>运行命令</span><span class="state"><svg class="icon" aria-hidden="true"><use href="#check"/></svg>完成</span><svg class="icon chevron" aria-hidden="true"><use href="#down"/></svg></summary>
+       <div class="tool-body"><pre>$ cargo fmt --check
+
+退出码 0 · 无命令输出</pre></div>
+      </details>
+     </div></div>
+    </section>
+    <p class="message">格式检查通过。展开「运行命令」可以查看完整命令和结果。</p>
+   </div></article>
+  </div>
+ </main>
+ <footer class="compose">
+  <div class="statusbar" aria-label="会话状态（示例）">
+   <div class="location"><span class="path" title="~/feynmannoy/pi-web">pi-web</span><span class="git" aria-label="Git 分支 main"><svg class="icon" aria-hidden="true"><use href="#git"/></svg>main</span></div>
+   <div class="runtime">
+    <button class="model-trigger" type="button" id="switch" popovertarget="models" aria-label="切换模型，当前模型 gpt-6.2-sol，思考档位 med"><span id="current">gpt-6.2-sol</span><span id="effort">med</span><svg class="icon" aria-hidden="true"><use href="#down"/></svg></button>
+    <div class="usage" aria-label="示例用量"><span id="context" title="上下文：25.7k / 500k">ctx <span id="ctx-value">5%</span></span><span class="cache">cache 25k</span></div>
+   </div>
+  </div>
+  <section id="models" popover aria-labelledby="model-title">
+   <header><h2 id="model-title">切换模型</h2><p>示例列表，不影响真实会话。</p></header>
+   <button class="btn model-option" type="button" aria-pressed="true" data-model="gpt-6.2-sol" data-effort="med" autofocus>GPT-6.2 Sol<svg class="icon" aria-hidden="true"><use href="#check"/></svg></button>
+   <button class="btn model-option" type="button" aria-pressed="false" data-model="claude-sonnet-4.6" data-short="Sonnet 4.6" data-effort="high">Claude Sonnet 4.6<svg class="icon" aria-hidden="true"><use href="#check"/></svg></button>
+   <button class="btn model-option" type="button" aria-pressed="false" data-model="gemini-3-pro" data-short="Gemini 3 Pro" data-effort="low">Gemini 3 Pro<svg class="icon" aria-hidden="true"><use href="#check"/></svg></button>
+  </section>
+  <form class="compose-form"><textarea rows="1" required aria-label="给 Pi 发消息" placeholder="给 Pi 发消息…"></textarea><button class="btn primary" disabled>发送</button></form>
+ </footer>
+</div>
+<script>
+const $ = selector => document.querySelector(selector);
+function updateContext(usedTokens, maxTokens){
+ const value = $('#ctx-value');
+ const percent = Math.round(usedTokens / maxTokens * 100);
+ value.textContent = percent + '%';
+ value.dataset.level = percent >= 90 ? 'danger' : usedTokens > 200000 ? 'warning' : 'normal';
+ $('#context').title = '上下文：' + usedTokens / 1000 + 'k / ' + maxTokens / 1000 + 'k';
+}
+updateContext(25_700, 500_000);
+const choices = [...document.querySelectorAll('.model-option')];
+const picker = $('#models'), trigger = $('#switch'), promptBox = $('textarea'), form = $('form'), send = form.querySelector('button');
+const composer = $('.compose');
+new ResizeObserver(() => picker.style.setProperty('--footer-height', composer.offsetHeight + 'px')).observe(composer);
+picker.addEventListener('toggle', () => {
+ if(picker.matches(':popover-open')) choices.find(button => button.getAttribute('aria-pressed') === 'true').focus();
+});
+for(const choice of choices) choice.onclick = () => {
+ for(const button of choices) button.setAttribute('aria-pressed', String(button === choice));
+ const {model, short, effort} = choice.dataset;
+ $('#current').textContent = short || model;
+ $('#effort').textContent = effort;
+ trigger.setAttribute('aria-label', '切换模型，当前模型 ' + model + '，思考档位 ' + effort);
+ picker.hidePopover();
+ trigger.focus();
+};
+promptBox.oninput = () => {send.disabled = !promptBox.value.trim()};
+promptBox.onkeydown = event => {
+ if(event.key === 'Enter' && !event.shiftKey && !event.isComposing && !send.disabled){
+  event.preventDefault();
+  form.requestSubmit();
+ }
+};
+form.onsubmit = event => {
+ event.preventDefault();
+ const text = promptBox.value.trim();
+ if(!text) return;
+ const source = $('#turns').children;
+ const user = source[0].cloneNode(true), pi = source[1].cloneNode(true);
+ user.querySelector('.message').textContent = text;
+ const model = $('#current').textContent;
+ const activity = pi.querySelector('.activity'), phase = activity.querySelector('.phase'), reply = pi.querySelector('.message');
+ for(const detail of activity.querySelectorAll('details')) detail.open = false;
+ const track = activity.querySelector('.track'), steps = [...track.children].slice(1);
+ steps.forEach(step => step.remove());
+ phase.textContent = 'Pi 正在思考…';
+ reply.hidden = true;
+ setTimeout(() => {
+  phase.textContent = '思考了 1 秒';
+  track.append(...steps);
+  reply.textContent = '这是一条原型回复。当前选择：' + model + '。';
+  const scroller = $('.thread');
+  const follow = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 32;
+  reply.hidden = false;
+  if(follow) scroller.scrollTop = scroller.scrollHeight;
+ }, 1000);
+ $('#turns').append(user, pi);
+ form.reset();
+ send.disabled = true;
+ promptBox.focus();
+ $('.thread').scrollTop = $('.thread').scrollHeight;
+};
+</script>
+</body>
+</html>

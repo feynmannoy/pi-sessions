@@ -131,7 +131,7 @@ async fn guard(State(security): State<Security>, req: BrowserRequest, next: Next
     response.headers_mut().extend([
         (header::CACHE_CONTROL, "no-store".parse().unwrap()),
         (header::REFERRER_POLICY, "no-referrer".parse().unwrap()),
-        (header::CONTENT_SECURITY_POLICY, "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'".parse().unwrap()),
+        (header::CONTENT_SECURITY_POLICY, "default-src 'none'; script-src 'self'; connect-src 'self'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'".parse().unwrap()),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap()),
     ]);
     response
@@ -155,6 +155,7 @@ struct Tool {
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Usage {
     #[serde(skip_serializing_if = "Option::is_none")]
     total: Option<u64>,
@@ -162,6 +163,18 @@ struct Usage {
     cache: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     context: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    context_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    context_window: Option<u64>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct ModelChoice {
+    provider: String,
+    id: String,
+    #[serde(default)]
+    name: String,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -187,6 +200,14 @@ struct Snapshot {
     thinking_seconds: Option<u64>,
     #[serde(default)]
     usage: Usage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model: Option<ModelChoice>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    models: Vec<ModelChoice>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    thinking_level: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    branch: Option<String>,
 }
 
 #[derive(Default)]
@@ -208,6 +229,10 @@ enum Operation {
     },
     Abort {
         round: u64,
+    },
+    SetModel {
+        provider: String,
+        id: String,
     },
 }
 

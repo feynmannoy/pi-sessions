@@ -85,6 +85,8 @@ impl LanBridge {
                 "/workbench.js",
                 get(|| async { script(include_str!("workbench.js")) }),
             )
+            .route("/avatars/user.jpg", get(user_avatar))
+            .route("/avatars/pi.jpg", get(pi_avatar))
             .route("/api/pair", post(pair))
             .route("/api/workbench", get(workbench))
             .route("/api/sessions", post(create))
@@ -123,6 +125,20 @@ impl LanBridge {
             fingerprint: self.fingerprint.clone(),
         })
     }
+}
+
+async fn user_avatar() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "image/jpeg")],
+        include_bytes!("avatars/user.jpg").as_slice(),
+    )
+}
+
+async fn pi_avatar() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "image/jpeg")],
+        include_bytes!("avatars/pi.jpg").as_slice(),
+    )
 }
 
 fn option(name: &str) -> io::Result<Option<String>> {
@@ -785,6 +801,7 @@ async fn create(
 enum LiveAction {
     Rename { name: String },
     Close { interrupt: bool },
+    Model { provider: String, id: String },
 }
 
 async fn live_action(
@@ -807,6 +824,40 @@ async fn live_action(
             let (bridge, session) =
                 peer.ok_or_else(|| reject(StatusCode::CONFLICT, "窗口尚未接入，无法改名。"))?;
             perform(&state.hub, bridge, session, Operation::Rename { name }).await?;
+        }
+        LiveAction::Model {
+            provider,
+            id: model,
+        } => {
+            let valid = |value: &str| {
+                !value.trim().is_empty()
+                    && value.len() <= 200
+                    && !value.chars().any(char::is_control)
+            };
+            if !valid(&provider) || !valid(&model) {
+                return Err(reject(StatusCode::BAD_REQUEST, "模型信息无效。"));
+            }
+            let peer = state
+                .hub
+                .windows
+                .lock()
+                .unwrap()
+                .iter()
+                .rev()
+                .find(|(_, (s, _))| s.window == id)
+                .map(|(bridge, (s, _))| (*bridge, s.session.clone()));
+            let (bridge, session) =
+                peer.ok_or_else(|| reject(StatusCode::CONFLICT, "窗口尚未接入，无法切换模型。"))?;
+            perform(
+                &state.hub,
+                bridge,
+                session,
+                Operation::SetModel {
+                    provider,
+                    id: model,
+                },
+            )
+            .await?;
         }
         LiveAction::Close { interrupt } => {
             blocking(move || {
