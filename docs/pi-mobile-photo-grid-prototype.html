@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>pis · 聊天图片堆叠原型</title>
+<style>
+:root{font:16px/1.55 system-ui,sans-serif;color:#1b293a;background:#f0f4f8;--paper:#fbfcfe;--muted:#536478;--line:#dce4ed;--soft:#edf3fb;--blue:#244f92;--pad:clamp(16px,5vw,28px)}
+*{box-sizing:border-box}body,h1,h2,p{margin:0}[hidden]{display:none!important}button{font:inherit;color:inherit;cursor:pointer;touch-action:manipulation}button:disabled{cursor:default}::selection{background:#d8e7ff}:focus-visible{outline:2px solid #3b68a9;outline-offset:2px}
+.shell{max-width:680px;height:100dvh;margin:auto;background:var(--paper);display:flex;flex-direction:column}.bar{display:flex;align-items:center;gap:10px;min-height:70px;padding:env(safe-area-inset-top) var(--pad) 0;border-bottom:1px solid var(--line);background:white}.bar h1{flex:1;font-size:1.125rem;line-height:1.35}.brand{width:39px;height:39px;display:grid;place-items:center;border-radius:10px;background:#214879;color:white}.meta{font-size:.8125rem;color:var(--muted)}.icon{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.thread{flex:1;min-height:0;padding:16px var(--pad) 20px;overflow:auto;overscroll-behavior:contain;scrollbar-color:#bacbdf transparent}.notice{margin-bottom:16px;padding:8px 10px;background:#edf3fb;color:#294b77;border-radius:9px;font-size:.8125rem}.turn{display:grid;grid-template-columns:minmax(0,1fr);justify-items:start;gap:7px;font-size:.9375rem}.turn+.turn{margin-top:18px}.turn.mine{grid-template-columns:minmax(0,1fr) 36px;column-gap:10px;justify-items:end}.mine .avatar{grid-column:2;grid-row:1}.mine .bubble{grid-column:1;grid-row:1;background:#e6eefb;border-radius:12px 12px 4px 12px;padding:7px 10px}.mine .mosaic{grid-column:1}.avatar{display:block;width:36px;height:36px;border-radius:10px}
+.mosaic{display:grid;width:min(100%,276px);gap:3px;overflow:hidden;border:1px solid var(--line);border-radius:11px;background:var(--paper)}.mosaic[data-count="1"]{width:min(100%,226px)}.mosaic[data-count="2"],.mosaic[data-count="4"]{grid-template-columns:repeat(2,minmax(0,1fr))}.mosaic[data-count="3"]{grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);grid-template-rows:repeat(2,1fr);aspect-ratio:2.05}.mosaic[data-count="3"] button:first-child{grid-row:span 2}.mosaic[data-count="4"]{aspect-ratio:1.75;grid-template-rows:repeat(2,1fr)}.tile{border:0;padding:0;position:relative;min-width:0;min-height:44px;overflow:hidden;background:var(--soft)}.tile img{display:block;width:100%;height:100%;object-fit:cover}.tile:hover img{opacity:.88}.tile:focus-visible{z-index:1;outline-offset:-3px}.mosaic[data-count="1"] img{height:auto;max-height:170px;object-position:top}.mosaic[data-count="2"] .tile{aspect-ratio:1.25}
+.photo-set{display:grid;gap:7px;width:min(100%,276px);min-width:0}.mine .photo-set{grid-column:1;justify-items:end}.stack-row{display:flex;align-items:center;gap:10px;max-width:100%}.mine .stack-row{flex-direction:row-reverse}.stack{position:relative;isolation:isolate;flex:0 1 166px;min-width:70px;padding:0 13px 7px 0;border:0;background:none}.stack img{display:block;aspect-ratio:1.24;width:100%;height:auto;object-fit:cover;border:1px solid #c8d6e8;border-radius:10px;background:white}.stack img:first-child{position:relative}.stack img:nth-child(n+2){position:absolute;top:0;left:0;width:calc(100% - 13px);pointer-events:none}.stack img:nth-child(2){z-index:-1;transform:translate(7px,3px) rotate(3deg)}.stack img:nth-child(3){z-index:-2;transform:translate(13px,6px) rotate(5deg)}.stack:hover img:first-child{border-color:var(--blue)}.stack-toggle{flex:none;min-height:44px;padding:0 9px;border:0;background:none;font-size:.8125rem;font-weight:650;color:var(--blue);white-space:nowrap}.stack-toggle span{display:inline-block;padding:4px 8px;border-radius:99px;background:var(--soft)}.stack-toggle:hover span{background:#dce8f9}.photo-set>.mosaic{width:100%}.mine .photo-set[data-single]{width:min(100%,226px)}.photo-set[data-single]{width:min(100%,226px)}
+.compose{padding:7px var(--pad) max(8px,env(safe-area-inset-bottom));border-top:1px solid var(--line);background:white}.status{display:flex;justify-content:space-between;gap:6px;padding:4px 8px;margin-bottom:6px;background:#edf3fb;color:var(--blue);border-radius:7px;font:.75rem/1.55 ui-monospace,monospace}.input-row{display:flex;align-items:center;gap:8px}.ghost-input{flex:1;min-width:0;padding:9px 10px;background:var(--paper);border:1px solid #bfcede;border-radius:10px;color:var(--muted);font-size:.875rem}.btn{min-width:44px;min-height:44px;padding:0 10px;display:inline-flex;align-items:center;justify-content:center;gap:6px;border:1px solid transparent;border-radius:10px;font-size:.875rem;font-weight:650;white-space:nowrap}.compose .btn{background:#e9eff6;color:var(--muted)}
+.viewer{position:fixed;inset:0;width:100%;height:100dvh;max-width:none;max-height:none;margin:0;padding:0;border:0;background:transparent;color:#f4f8fe;overscroll-behavior:contain}.viewer::backdrop{background:rgb(19 31 47 / .86)}@supports ((backdrop-filter:blur(12px)) or (-webkit-backdrop-filter:blur(12px))){.viewer::backdrop{background:rgb(19 31 47 / .53);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px)}}.viewer[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto}.viewer header,.viewer footer{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px var(--pad)}.viewer header{padding-top:max(8px,env(safe-area-inset-top))}.viewer footer{padding-bottom:max(8px,env(safe-area-inset-bottom))}.viewer .btn,.view-count,.view-hint{background:#23374f;color:white}.viewer .btn:not(:disabled):hover{background:#365474}.viewer .btn:disabled{color:#a9bdd6}.viewer .btn:focus-visible{outline-color:#b9d5ff}.view-count{padding:4px 12px;border-radius:9px;font-size:.875rem;font-variant-numeric:tabular-nums}.view-hint{padding:4px 8px;border-radius:8px;font-size:.75rem;text-align:center}.stage{min-width:0;min-height:0;padding:0 12px;display:grid;place-items:center;touch-action:pan-y pinch-zoom;user-select:none}.stage img{display:block;width:100%;height:100%;max-width:760px;min-height:0;object-fit:contain}.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+ <symbol id="pi" viewBox="0 0 24 24"><path d="M4 8h16M9 8v4c0 3-1 4-3 5m8-9v7c0 2 3 3 4 0"/></symbol>
+ <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+ <symbol id="cross" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+ <symbol id="prev-icon" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+ <symbol id="next-icon" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+</svg>
+<div class="shell">
+ <header class="bar"><span class="brand"><svg class="icon" aria-hidden="true"><use href="#pi"/></svg></span><h1>手机页面截图</h1><span class="meta">演示会话</span></header>
+ <main class="thread" id="thread" aria-label="对话记录"><p class="notice">堆叠原型 · 点封面看大图，或点「展开」在聊天里选一张。</p></main>
+ <footer class="compose" aria-label="输入区示意">
+  <div class="status"><span>pi-web · main</span><span>Pi · ctx 12%</span></div>
+  <div class="input-row"><button type="button" class="btn" aria-label="添加图片" disabled><svg class="icon" aria-hidden="true"><use href="#plus"/></svg></button><p class="ghost-input">给 Pi 发消息…</p><button type="button" class="btn" disabled>发送</button></div>
+ </footer>
+</div>
+<dialog class="viewer" id="viewer" aria-labelledby="viewer-title">
+ <header><h2 class="sr-only" id="viewer-title">查看会话图片</h2><p class="view-count" id="counter" role="status"></p><button class="btn" type="button" id="close" autofocus><svg class="icon" aria-hidden="true"><use href="#cross"/></svg>关闭</button></header>
+ <div class="stage" id="stage"><img id="large" width="720" height="450" alt="" draggable="false"></div>
+ <footer><button class="btn" type="button" id="prev" aria-label="上一张"><svg class="icon" aria-hidden="true"><use href="#prev-icon"/></svg>上一张</button><p class="view-hint">左右滑动，可跨消息看图</p><button class="btn" type="button" id="next" aria-label="下一张">下一张<svg class="icon" aria-hidden="true"><use href="#next-icon"/></svg></button></footer>
+</dialog>
+<script>
+const $ = id => document.getElementById(id);
+const groups = [
+ {mine:false,text:'先看会话列表。',shots:[['会话列表','list']]},
+ {mine:true,text:'这两张是聊天页在不同宽度下的效果。',shots:[['聊天 · 标准屏','chat'],['聊天 · 窄屏','chat']]},
+ {mine:false,text:'和现在的输入区比一下，这里有三个状态。',shots:[['发送前预览','attach'],['消息已排队','chat'],['点开大图','viewer']]},
+ {mine:false,text:'最后四张是其他页面，方便一起翻看。',shots:[['模型选择','models'],['会话菜单','list'],['窄屏输入区','attach'],['返回聊天','viewer']]},
+];
+const palettes = [['#deeafa','#315b98'],['#deece7','#356653'],['#e4e9f7','#465e94'],['#f1e8dd','#825b3e'],['#dae9f6','#315e82']];
+function sample(name, kind, index, tall) {
+ const [surface, accent] = palettes[index % palettes.length], width=720, height=tall?490:450;
+ const patterns = {
+  list:'<path d="M188 125h82m-82 63h155m-155 63h100" stroke="currentColor" stroke-width="9" stroke-linecap="round"/><path d="M171 153h378m-378 62h378m-378 62h378" stroke="#dce4ed" stroke-width="2"/>',
+  chat:'<rect x="301" y="107" width="231" height="46" rx="11" fill="#e6eefb"/><path d="M323 131h121m-250 64h190m-190 24h126m-126 24h165" stroke="currentColor" stroke-width="7" stroke-linecap="round"/><rect x="185" y="294" width="350" height="39" rx="8" fill="#edf3fb"/>',
+  attach:'<path d="M184 132h182m-182 22h126" stroke="currentColor" stroke-width="7" stroke-linecap="round"/><rect x="184" y="232" width="68" height="56" rx="7" fill="#b6cdeb"/><rect x="263" y="232" width="68" height="56" rx="7" fill="#bedbce"/><rect x="184" y="299" width="263" height="32" rx="7" fill="#edf3fb"/><rect x="457" y="299" width="79" height="32" rx="7" fill="currentColor"/>',
+  viewer:'<rect x="180" y="101" width="360" height="219" rx="10" fill="#273a52"/><rect x="244" y="137" width="232" height="143" rx="5" fill="#aec7e8"/><path d="M270 167h108m-108 31h166m-166 30h141" stroke="#f4f8fe" stroke-width="7" stroke-linecap="round"/>',
+  models:'<rect x="292" y="178" width="244" height="136" rx="11" fill="#edf3fb"/><path d="M317 207h125m-125 34h96m-96 34h155M184 125h174m-174 28h118" stroke="currentColor" stroke-width="7" stroke-linecap="round"/>',
+ };
+ const svg=`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><rect width="720" height="${height}" fill="${surface}"/><g transform="translate(0 ${tall?41:25})" color="${accent}"><rect x="153" y="24" width="414" height="333" rx="16" fill="#fbfcfe" stroke="#dce4ed"/><rect x="172" y="42" width="376" height="46" rx="8" fill="currentColor"/><text x="192" y="72" font-family="system-ui,sans-serif" font-size="22" font-weight="650" fill="white">${name}</text>${patterns[kind]}</g></svg>`;
+ return {name,src:'data:image/svg+xml,'+encodeURIComponent(svg),width,height};
+}
+const pictures = [];
+let index = 0, trigger, gesture;
+for (const group of groups) {
+ const turn=document.createElement('article'), avatar=document.createElement('img'), bubble=document.createElement('p'), mosaic=document.createElement('div'), set=document.createElement('div');
+ const first=pictures.length, count=group.shots.length;
+ turn.className=group.mine?'turn mine':'turn';turn.setAttribute('aria-label',group.mine?'你的消息':'Pi 的回复');
+ avatar.className='avatar';avatar.width=avatar.height=36;avatar.alt='';avatar.src=`../src/web/avatars/${group.mine?'user':'pi'}.jpg`;
+ bubble.className='bubble';bubble.textContent=group.text;mosaic.className='mosaic';mosaic.dataset.count=count;set.className='photo-set';
+ for (const [name,kind] of group.shots) {
+  const position=pictures.length, picture=sample(name,kind,position,group.shots.length===1), button=document.createElement('button'), thumb=document.createElement('img');
+  pictures.push(picture);button.className='tile';button.type='button';button.setAttribute('aria-label','查看 '+name);
+  thumb.src=picture.src;thumb.alt='';thumb.width=picture.width;thumb.height=picture.height;thumb.draggable=false;
+  button.append(thumb);mosaic.append(button);button.onclick=()=>openViewer(position,button);
+ }
+ if(count===1)set.dataset.single='';
+ else{
+  const row=document.createElement('div'), stack=document.createElement('button'), toggle=document.createElement('button'), label=document.createElement('span');
+  row.className='stack-row';stack.className='stack';toggle.className='stack-toggle';stack.type=toggle.type='button';
+  stack.setAttribute('aria-label',`打开这组 ${count} 张图片`);stack.onclick=()=>openViewer(first,stack);
+  for(const picture of pictures.slice(first,first+Math.min(count,3))){
+   const thumb=document.createElement('img');thumb.src=picture.src;thumb.alt='';thumb.width=picture.width;thumb.height=picture.height;thumb.draggable=false;stack.append(thumb);
+  }
+  mosaic.hidden=true;mosaic.id=`photos-${first}`;toggle.setAttribute('aria-controls',mosaic.id);toggle.setAttribute('aria-expanded','false');
+  label.textContent=`展开 ${count} 张`;toggle.append(label);
+  toggle.onclick=()=>{
+   mosaic.hidden=!mosaic.hidden;toggle.setAttribute('aria-expanded',String(!mosaic.hidden));
+   label.textContent=mosaic.hidden?`展开 ${count} 张`:'收起';
+   stack.hidden=!mosaic.hidden;row.style.justifyContent=!mosaic.hidden?'end':'';
+   if(!mosaic.hidden)mosaic.scrollIntoView({block:'nearest'});
+  };
+  row.append(stack,toggle);set.append(row);
+ }
+ set.append(mosaic);turn.append(avatar,bubble,set);$('thread').append(turn);
+}
+function openViewer(position,button){index=position;trigger=button;render();$('viewer').showModal();}
+function render(){
+ const picture=pictures[index], large=$('large');large.src=picture.src;large.alt=picture.name;
+ $('counter').textContent=`${index+1} / ${pictures.length}`;$('prev').disabled=index===0;$('next').disabled=index===pictures.length-1;
+}
+function step(delta){if(index+delta<0||index+delta>=pictures.length)return;index+=delta;render();}
+$('prev').onclick=()=>step(-1);$('next').onclick=()=>step(1);$('close').onclick=()=>$('viewer').close();
+$('viewer').onclose=()=>{gesture=undefined;trigger?.focus({preventScroll:true});};
+$('viewer').onkeydown=event=>{if(['ArrowLeft','ArrowRight'].includes(event.key)){event.preventDefault();step(event.key==='ArrowLeft'?-1:1);}};
+const stage=$('stage');
+stage.onpointerdown=event=>{if(!event.isPrimary||event.button!==0){gesture=undefined;return;}gesture={id:event.pointerId,x:event.clientX,y:event.clientY};stage.setPointerCapture(event.pointerId);};
+stage.onpointerup=event=>{if(gesture?.id!==event.pointerId)return;const dx=event.clientX-gesture.x,dy=event.clientY-gesture.y;gesture=undefined;if(Math.abs(dx)>40&&Math.abs(dx)>Math.abs(dy)*1.3)step(dx<0?1:-1);};
+stage.onpointercancel=()=>{gesture=undefined;};
+</script>
+</body>
+</html>

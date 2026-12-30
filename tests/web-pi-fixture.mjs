@@ -43,10 +43,17 @@ const emit = (type,event = {}) => handlers.get(type)?.(event,ctx);
 const commit = message => {
  append({type:'message',message}); emit('message_end',{message});
 };
-async function prompt(text) {
- if (working) return;
+const queued = [];
+function settle() {
+ working=false;emit('agent_settled');
+ if (queued.length) void prompt(queued.shift());
+}
+async function prompt(content, options) {
+ if (working) { if (options?.deliverAs==='followUp') queued.push(content); return; }
+ const text = typeof content==='string'?content:content.find(block=>block.type==='text')?.text??'images-only';
  working = true;controller=new AbortController();emit('agent_start');
- console.log(`User: ${text}`); commit({role:'user',content:text});
+ const storedContent=Array.isArray(content)?content.flatMap(block=>block.type==='image'?[block,{type:'text',text:'[Image: original 1206x2622, displayed at 920x2000. Multiply coordinates by 1.31 to map to original image.]'}]:[block]):content;
+ console.log(`User: ${text}`); commit({role:'user',content:storedContent});
  const thinking={role:'assistant',content:[{type:'thinking',thinking:'PRIVATE-FIXTURE-THINKING'}]};
  emit('message_update',{message:thinking,assistantMessageEvent:{type:'thinking_start'}});
  await sleep(text==='from-chrome'?800:25);
@@ -55,7 +62,7 @@ async function prompt(text) {
  if(text==='from-chrome')await sleep(550);
  const image = process.env.PIS_TEST_IMAGE && ['from-chrome','keep-this-reply'].includes(text);
  const tools=[
-  {name:'read',arguments:{path:image?'/repo/验收示例.jpg':'/repo/src/web/lan.html'}},
+  {name:'read',arguments:{path:image?'/var/folders/vm/example/T/kitty-dropped-files-23B9-9FA1/验收 截屏.jpg':'/repo/src/web/lan.html'}},
   {name:'bash',arguments:{command:'cargo fmt --check'}},
   ...['fixture-tool-a','fixture-tool-b'].map(name=>({name,arguments:{label:name}})),
  ].map(({name,arguments:args})=>({type:'toolCall',id:randomUUID(),name,arguments:args}));
@@ -64,7 +71,7 @@ async function prompt(text) {
  await sleep(100);
  for (const {id,name} of tools) emit('tool_execution_update',{toolCallId:id,toolName:name,partialResult:{content:[{type:'text',text:`Progress ${name}`}]}});
  try{await sleep(['interrupt-this-round','abort-web-round'].includes(text)?5000:650,undefined,{signal:controller.signal});}
- catch(error){if(error.name!=='AbortError')throw error;working=false;emit('agent_settled');return;}
+ catch(error){if(error.name!=='AbortError')throw error;settle();return;}
  for (const {id,name} of tools.toReversed()){
   const long=text==='from-chrome'&&name.endsWith('-a')?'\n'+Array.from({length:35},(_,i)=>`Output line ${i+1}`).join('\n'):'';
   const result={content:[{type:'text',text:`Result ${name}${long}`}]}, isError=name.endsWith('-b');
@@ -73,18 +80,18 @@ async function prompt(text) {
   commit({role:'toolResult',toolCallId:id,toolName:name,...result,isError});
   if(isError)await sleep(550);
  }
- const markdown = image ? '\n\n### 验收摘要\n\n**基础格式已渲染**，下方可查看电脑发来的图片。\n\n| 项目 | 结果 | 说明 |\n| --- | --- | --- |\n| Markdown | 通过 | 支持加粗、列表和表格 |\n| 图片预览 | 通过 | 点开查看原图 |\n\n- 短命令：`cargo fmt`\n- 执行详情：展开工具记录' : text==='from-terminal'&&process.env.PIS_TEST_IMAGE
+ const markdown = image ? '\n\n### 验收摘要\n\n**基础格式已渲染。**下方可查看电脑发来的图片。\n\n| 项目 | 结果 | 说明 |\n| --- | --- | --- |\n| Markdown | 通过 | 支持加粗、列表和表格 |\n| 图片预览 | 通过 | 点开查看原图 |\n\n- 短命令：`cargo fmt`\n- 执行详情：展开工具记录' : text==='from-terminal'&&process.env.PIS_TEST_IMAGE
   ? '\n\n| 第一列内容 | 第二列内容 | 第三列内容 | 第四列内容 | 第五列内容 | 第六列内容 |\n| --- | --- | --- | --- | --- | --- |\n| A | B | C | D | E | F |' : '';
  const message = {role:'assistant',content:[{type:'text',text:`Pi fixture reply: ${text}${markdown}`}],usage:{totalTokens:400,cacheRead:0}};
  emit('message_update',{message,assistantMessageEvent:{type:'text_delta'}});
  await sleep(image?950:450);
  commit(message); console.log(message.content[0].text);
- working = false; emit('agent_settled');
+ settle();
 }
 if (bridge) {
  const {default:attach} = await import(pathToFileURL(bridge));
  attach({on:(name,handler)=>handlers.set(name,handler),getSessionName:()=>title??(supplied?'Bridge fixture':undefined),
-  setSessionName:name=>{title=name;append({type:'session_info',name});emit('session_info_changed');},sendUserMessage:text=>void prompt(text),
+  setSessionName:name=>{title=name;append({type:'session_info',name});emit('session_info_changed');},sendUserMessage:(content,options)=>void prompt(content,options),
   getThinkingLevel:()=>thinkingLevel,
   setModel:async next=>{if(!next)return false;const previous=model;model=next;ctx.model=next;emit('model_select',{model:next,previousModel:previous,source:'set'});return true;}});
 }

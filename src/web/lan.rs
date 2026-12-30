@@ -1,6 +1,8 @@
 use super::{
-    Access, Hub, Image, Item, Operation, Rejected, Security, Service, Tool, Usage, find_image, hex,
-    perform, prompt_text, random_token, reject, router, script,
+    Access, Attachment, Hub, Image, Item, MAX_ATTACHMENTS, MAX_IMAGE_BASE64, Operation,
+    PROMPT_BODY_LIMIT, PromptInput, Rejected, Security, Service, Tool, Usage, find_image, perform,
+    random_token, reject, router, script,
+    tls::{self, LocalCa},
 };
 use crate::{
     ops::{self, Pi},
@@ -9,19 +11,17 @@ use crate::{
 };
 use axum::{
     Json, Router,
-    extract::{Path as RoutePath, State},
+    extract::{DefaultBodyLimit, Path as RoutePath, State},
     http::{StatusCode, header},
     response::{Html, IntoResponse, Response},
     routing::{get, post},
 };
-use base64::{Engine, engine::general_purpose::STANDARD};
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, pem::PemObject};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
     collections::{BTreeSet, HashMap, HashSet, hash_map::RandomState},
     env, fs,
-    hash::BuildHasher,
+    hash::{BuildHasher, BuildHasherDefault, DefaultHasher},
     io,
     net::{Ipv4Addr, TcpListener, UdpSocket},
     os::unix::{
@@ -40,7 +40,7 @@ const DEVICE_TTL: Duration = Duration::from_secs(12 * 60 * 60);
 pub(crate) struct PairingInfo {
     pub url: String,
     pub code: String,
-    pub fingerprint: Option<String>,
+    pub ca: Option<LocalCa>,
 }
 
 pub(crate) struct LanBridge {
@@ -48,7 +48,7 @@ pub(crate) struct LanBridge {
     _socket: SocketPath,
     pairing: Arc<Mutex<Pairing>>,
     url: String,
-    fingerprint: Option<String>,
+    ca: Option<LocalCa>,
 }
 
 struct SocketPath(PathBuf);
@@ -68,7 +68,7 @@ impl LanBridge {
         listener.set_nonblocking(true)?;
         let host = listener.local_addr()?.to_string();
         let url = format!("https://{host}");
-        let (tls, fingerprint) = tls_config(ip)?;
+        let (tls, ca) = tls::load(ip, option("PIS_WEB_CERT")?, option("PIS_WEB_KEY")?)?;
         let path = tmux::bridge_path(manager.picker())?;
         let (local, socket) = bind_private(&path)?;
         let pairing = Arc::new(Mutex::new(Pairing::default()));
@@ -79,6 +79,7 @@ impl LanBridge {
             hub: hub.clone(),
             pairing: pairing.clone(),
             history: Mutex::default(),
+            gallery: Mutex::default(),
         });
         let routes = Router::new()
             .route("/", get(|| async { Html(include_str!("lan.html")) }))
@@ -93,7 +94,12 @@ impl LanBridge {
             .route("/api/sessions", post(create))
             .route("/api/live/{id}", post(live_action))
             .route("/api/history/{id}", get(history).post(history_action))
-            .route("/api/history/{id}/prompt", post(resume_prompt))
+            .route(
+                "/api/history/{id}/prompt",
+                post(resume_prompt).layer(DefaultBodyLimit::max(PROMPT_BODY_LIMIT)),
+            )
+            .route("/api/history/{id}/images", get(history_gallery))
+            .route("/api/windows/{id}/images/{session}", get(live_gallery))
             .route("/api/history/{id}/image/{tool}", get(history_image))
             .route("/api/windows/{id}/image/{session}/{tool}", get(live_image))
             .with_state(state);
@@ -106,7 +112,11 @@ impl LanBridge {
             },
             Some(routes),
         );
+        let renewal = ca.clone().map(|ca| ca.renew(tls.clone(), ip));
         let service = Service::start(local, hub, move || async move {
+            if let Some(renewal) = renewal {
+                tokio::spawn(renewal);
+            }
             axum_server::from_tcp_rustls(listener, tls)?
                 .serve(app.into_make_service())
                 .await
@@ -116,7 +126,7 @@ impl LanBridge {
             _socket: socket,
             pairing,
             url,
-            fingerprint,
+            ca,
         })
     }
 
@@ -125,7 +135,7 @@ impl LanBridge {
         Ok(PairingInfo {
             url: self.url.clone(),
             code,
-            fingerprint: self.fingerprint.clone(),
+            ca: self.ca.clone(),
         })
     }
 }
@@ -220,55 +230,6 @@ fn bind_private(path: &Path) -> io::Result<(UnixListener, SocketPath)> {
     Ok((listener, socket))
 }
 
-fn tls_config(ip: Ipv4Addr) -> io::Result<(axum_server::tls_rustls::RustlsConfig, Option<String>)> {
-    let (chain, key, fingerprint) = match (option("PIS_WEB_CERT")?, option("PIS_WEB_KEY")?) {
-        (Some(cert), Some(key)) => (
-            CertificateDer::pem_file_iter(cert)
-                .map_err(io::Error::other)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(io::Error::other)?,
-            PrivateKeyDer::from_pem_file(key).map_err(io::Error::other)?,
-            None,
-        ),
-        (None, None) => {
-            let mut params =
-                rcgen::CertificateParams::new(vec![ip.to_string()]).map_err(io::Error::other)?;
-            let now = time::OffsetDateTime::now_utc();
-            params.not_before = now - time::Duration::days(1);
-            params.not_after = now + time::Duration::days(30);
-            let key = rcgen::KeyPair::generate().map_err(io::Error::other)?;
-            let cert = params.self_signed(&key).map_err(io::Error::other)?;
-            let fingerprint =
-                hex(ring::digest::digest(&ring::digest::SHA256, cert.der().as_ref()).as_ref());
-            (
-                vec![cert.der().clone()],
-                PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
-                Some(fingerprint),
-            )
-        }
-        _ => {
-            return Err(io::Error::other(
-                "set both PIS_WEB_CERT and PIS_WEB_KEY, or neither",
-            ));
-        }
-    };
-    #[allow(
-        deprecated,
-        reason = "Keep the ring TLS backend buildable without an AWS-LC toolchain"
-    )]
-    let provider = rustls::crypto::ring::default_provider();
-    let config = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
-        .with_safe_default_protocol_versions()
-        .map_err(io::Error::other)?
-        .with_no_client_auth()
-        .with_single_cert(chain, key)
-        .map_err(io::Error::other)?;
-    Ok((
-        axum_server::tls_rustls::RustlsConfig::from_config(Arc::new(config)),
-        fingerprint,
-    ))
-}
-
 #[derive(Default)]
 pub(super) struct Pairing {
     offer: Option<(String, Instant, u8)>,
@@ -355,6 +316,24 @@ struct Workbench {
     root: PathBuf,
     pairing: Arc<Mutex<Pairing>>,
     history: Mutex<History>,
+    gallery: Mutex<Option<Arc<Gallery>>>,
+}
+
+struct Gallery {
+    key: FileKey,
+    photos: Vec<StoredPhoto>,
+}
+
+struct StoredPhoto {
+    id: String,
+    offset: u64,
+    block: usize,
+    upload_key: Option<u64>,
+}
+
+// Matches in-memory thumbnails from the previous bridge with their persisted positions.
+fn upload_key(data: &str) -> u64 {
+    BuildHasherDefault::<DefaultHasher>::default().hash_one(data)
 }
 
 #[derive(Default)]
@@ -544,7 +523,7 @@ impl Workbench {
         let mut items = std::collections::VecDeque::new();
         let mut usage = Usage::default();
         let mut in_turn = false;
-        session::visit_recent_messages(&session.file.path, |message| {
+        session::visit_web_messages(&session.file.path, 120, |user, _, message| {
             match message["role"].as_str() {
                 Some("user") => {
                     in_turn = true;
@@ -561,12 +540,15 @@ impl Workbench {
                 }
                 _ => {}
             }
-            project_history(&mut items, message)
+            project_history(&mut items, message, user);
         })
         .ok()?;
         let mut image_count = 0;
+        let mut attachments_left = 16usize;
         for item in items.iter_mut().rev() {
             item.render_markdown();
+            item.attachments.truncate(attachments_left);
+            attachments_left -= item.attachments.len();
             if item.image.is_some() {
                 image_count += 1;
                 if image_count > 4 {
@@ -576,6 +558,101 @@ impl Workbench {
         }
         Some((session, items.into(), usage))
     }
+
+    fn gallery(&self, path: &Path) -> Option<Arc<Gallery>> {
+        let path = path.canonicalize().ok()?;
+        if !path.starts_with(self.root.canonicalize().ok()?) {
+            return None;
+        }
+        let key = FileKey::read(path).ok()?;
+        if let Some(cached) = self
+            .gallery
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|g| g.key == key)
+        {
+            return Some(cached.clone());
+        }
+        let photos = gallery_index(&key.path).ok()?;
+        let gallery = Arc::new(Gallery { key, photos });
+        *self.gallery.lock().unwrap() = Some(gallery.clone());
+        Some(gallery)
+    }
+
+    fn live_file(&self, id: u64, session: &str) -> Option<PathBuf> {
+        let windows = self.hub.windows.lock().unwrap();
+        let (snapshot, _) = windows.get(&id)?;
+        (snapshot.session == session)
+            .then(|| snapshot.file.clone())
+            .flatten()
+    }
+}
+
+fn gallery_index(path: &Path) -> io::Result<Vec<StoredPhoto>> {
+    let mut photos = Vec::new();
+    let mut calls = HashMap::new();
+    session::visit_web_messages(path, usize::MAX, |user, offset, message| {
+        if message["role"] == "user" {
+            for (index, (block, image)) in image_blocks(message).take(MAX_ATTACHMENTS).enumerate() {
+                photos.push((
+                    (offset, block),
+                    StoredPhoto {
+                        id: format!("upload-{user}-{index}"),
+                        offset,
+                        block,
+                        upload_key: image["data"].as_str().map(upload_key),
+                    },
+                ));
+            }
+        } else if message["role"] == "assistant" {
+            for (index, block) in message["content"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .enumerate()
+            {
+                if block["type"] == "toolCall"
+                    && block["name"] == "read"
+                    && let Some(id) = block["id"].as_str()
+                {
+                    calls.insert(id.to_owned(), (offset, index));
+                }
+            }
+        } else if message["role"] == "toolResult"
+            && message["toolName"] == "read"
+            && let Some(id) = message["toolCallId"].as_str()
+            && let Some((block, _)) = image_blocks(message).next()
+        {
+            let order = calls.remove(id).unwrap_or((offset, block));
+            photos.push((
+                order,
+                StoredPhoto {
+                    id: id.into(),
+                    offset,
+                    block,
+                    upload_key: None,
+                },
+            ));
+        }
+    })?;
+    photos.sort_by_key(|(order, _)| *order);
+    Ok(photos.into_iter().map(|(_, photo)| photo).collect())
+}
+
+fn image_blocks(message: &serde_json::Value) -> impl Iterator<Item = (usize, &serde_json::Value)> {
+    message["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter(|(_, block)| {
+            block["type"] == "image"
+                && block["mimeType"].as_str().is_some_and(Image::supports_mime)
+                && block["data"]
+                    .as_str()
+                    .is_some_and(|data| !data.is_empty() && data.len() <= MAX_IMAGE_BASE64)
+        })
 }
 
 fn clip(text: &str, max: usize) -> String {
@@ -618,7 +695,11 @@ fn display_args(name: &str, args: &serde_json::Value) -> String {
     serde_json::Value::Object(fields).to_string()
 }
 
-fn project_history(items: &mut std::collections::VecDeque<Item>, message: &serde_json::Value) {
+fn project_history(
+    items: &mut std::collections::VecDeque<Item>,
+    message: &serde_json::Value,
+    index: usize,
+) {
     let role = message["role"].as_str().unwrap_or_default();
     let mut push = |item| {
         items.push_back(item);
@@ -636,6 +717,7 @@ fn project_history(items: &mut std::collections::VecDeque<Item>, message: &serde
                     tool: None,
                     html: String::new(),
                     image: None,
+                    attachments: Vec::new(),
                 });
             }
         }
@@ -644,13 +726,32 @@ fn project_history(items: &mut std::collections::VecDeque<Item>, message: &serde
             4000,
             (role == "assistant").then_some(false),
         );
-        if !text.is_empty() {
+        let attachments: Vec<_> = if role == "user" {
+            message["content"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|block| block["type"] == "image")
+                .filter_map(|block| serde_json::from_value::<Image>(block.clone()).ok())
+                .filter(Image::supported)
+                .take(MAX_ATTACHMENTS)
+                .enumerate()
+                .map(|(n, image)| Attachment {
+                    id: format!("upload-{index}-{n}"),
+                    image,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if !text.is_empty() || !attachments.is_empty() {
             push(Item {
                 kind: role.into(),
                 text,
                 tool: None,
                 html: String::new(),
                 image: None,
+                attachments,
             });
         }
         if role == "assistant" {
@@ -669,6 +770,7 @@ fn project_history(items: &mut std::collections::VecDeque<Item>, message: &serde
                     text: String::new(),
                     html: String::new(),
                     image: None,
+                    attachments: Vec::new(),
                     tool: Some(Tool {
                         id: id.into(),
                         name: clip(name, 80),
@@ -764,9 +866,77 @@ async fn history(
     ))
 }
 
+async fn live_gallery(
+    State(state): State<Arc<Workbench>>,
+    RoutePath((id, session)): RoutePath<(u64, String)>,
+) -> Result<Json<Vec<String>>, StatusCode> {
+    let path = state.live_file(id, &session).ok_or(StatusCode::NOT_FOUND)?;
+    let legacy = {
+        let windows = state.hub.windows.lock().unwrap();
+        let (snapshot, _) = windows
+            .get(&id)
+            .filter(|(s, _)| s.session == session)
+            .ok_or(StatusCode::NOT_FOUND)?;
+        snapshot
+            .items
+            .iter()
+            .flat_map(|item| &item.attachments)
+            .filter(|entry| entry.id.split('-').count() == 6)
+            .map(|entry| (entry.id.clone(), entry.image.data.clone()))
+            .collect::<Vec<_>>()
+    };
+    gallery_ids(state, move |_| Some(path), legacy).await
+}
+
+async fn history_gallery(
+    State(state): State<Arc<Workbench>>,
+    RoutePath(id): RoutePath<String>,
+) -> Result<Json<Vec<String>>, StatusCode> {
+    gallery_ids(
+        state,
+        move |state| Some(state.archived_session(&id)?.file.path),
+        Vec::new(),
+    )
+    .await
+}
+
+async fn gallery_ids(
+    state: Arc<Workbench>,
+    path: impl FnOnce(&Workbench) -> Option<PathBuf> + Send + 'static,
+    legacy: Vec<(String, Arc<str>)>,
+) -> Result<Json<Vec<String>>, StatusCode> {
+    tokio::task::spawn_blocking(move || {
+        let gallery = state
+            .gallery(&path(&state).ok_or(StatusCode::NOT_FOUND)?)
+            .ok_or(StatusCode::NOT_FOUND)?;
+        Ok(Json(gallery_ids_for(&gallery.photos, legacy)))
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+}
+
+fn gallery_ids_for(photos: &[StoredPhoto], legacy: Vec<(String, Arc<str>)>) -> Vec<String> {
+    let mut ids = photos
+        .iter()
+        .map(|photo| photo.id.clone())
+        .collect::<Vec<_>>();
+    let mut before = photos.len();
+    for (id, data) in legacy.into_iter().rev() {
+        let key = Some(upload_key(&data));
+        if let Some(index) = photos[..before]
+            .iter()
+            .rposition(|photo| photo.upload_key == key)
+        {
+            before = index;
+            ids[index] = id;
+        }
+    }
+    ids
+}
+
 async fn live_image(
     State(state): State<Arc<Workbench>>,
-    RoutePath((id, session, tool)): RoutePath<(u64, String, String)>,
+    RoutePath((id, session, photo)): RoutePath<(u64, String, String)>,
 ) -> Result<Response, StatusCode> {
     let image = state
         .hub
@@ -775,45 +945,49 @@ async fn live_image(
         .unwrap()
         .get(&id)
         .filter(|(snapshot, _)| snapshot.session == session)
-        .and_then(|(snapshot, _)| find_image(&snapshot.items, &tool))
-        .cloned()
-        .ok_or(StatusCode::NOT_FOUND)?;
-    image_response(image)
+        .and_then(|(snapshot, _)| find_image(&snapshot.items, &photo))
+        .cloned();
+    if let Some(image) = image {
+        return image_response(image);
+    }
+    let path = state.live_file(id, &session).ok_or(StatusCode::NOT_FOUND)?;
+    tokio::task::spawn_blocking(move || stored_image(&state, &path, &photo))
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
 }
 
 async fn history_image(
     State(state): State<Arc<Workbench>>,
-    RoutePath((id, tool)): RoutePath<(String, String)>,
+    RoutePath((id, photo)): RoutePath<(String, String)>,
 ) -> Result<Response, StatusCode> {
     tokio::task::spawn_blocking(move || {
-        let (_, items, _) = state.archived(&id).ok_or(StatusCode::NOT_FOUND)?;
-        image_response(
-            find_image(&items, &tool)
-                .cloned()
-                .ok_or(StatusCode::NOT_FOUND)?,
-        )
+        let path = state
+            .archived_session(&id)
+            .ok_or(StatusCode::NOT_FOUND)?
+            .file
+            .path;
+        stored_image(&state, &path, &photo)
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
 }
 
-fn image_response(image: Image) -> Result<Response, StatusCode> {
-    if !image.supported() {
-        return Err(StatusCode::NOT_FOUND);
-    }
-    let bytes = STANDARD
-        .decode(image.data.as_bytes())
+fn stored_image(state: &Workbench, path: &Path, id: &str) -> Result<Response, StatusCode> {
+    let gallery = state.gallery(path).ok_or(StatusCode::NOT_FOUND)?;
+    let photo = gallery
+        .photos
+        .iter()
+        .find(|photo| photo.id == id)
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let mut message = session::web_message_at(&gallery.key.path, photo.offset)
         .map_err(|_| StatusCode::NOT_FOUND)?;
-    let valid = match image.mime_type.as_str() {
-        "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
-        "image/jpeg" => bytes.starts_with(b"\xff\xd8\xff"),
-        "image/gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
-        "image/webp" => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"),
-        _ => false,
-    };
-    if !valid || bytes.len() > 2 * 1024 * 1024 {
-        return Err(StatusCode::NOT_FOUND);
-    }
+    let image = serde_json::from_value::<Image>(message["content"][photo.block].take())
+        .map_err(|_| StatusCode::NOT_FOUND)?;
+    image_response(image)
+}
+
+fn image_response(image: Image) -> Result<Response, StatusCode> {
+    let bytes = image.decoded().ok_or(StatusCode::NOT_FOUND)?;
     Ok(([(header::CONTENT_TYPE, image.mime_type)], bytes).into_response())
 }
 
@@ -1036,17 +1210,12 @@ async fn history_action(
     .await
 }
 
-#[derive(Deserialize)]
-struct Resume {
-    text: String,
-}
-
 async fn resume_prompt(
     State(state): State<Arc<Workbench>>,
     RoutePath(id): RoutePath<String>,
-    Json(input): Json<Resume>,
+    Json(input): Json<PromptInput>,
 ) -> Result<Json<serde_json::Value>, Rejected> {
-    let text = prompt_text(&input.text)?;
+    let input = input.validate()?;
     let workbench = state.clone();
     let (id, path) = blocking(move || {
         let session = workbench.archived_session(&id).ok_or_else(missing)?;
@@ -1086,22 +1255,113 @@ async fn resume_prompt(
             "已尝试恢复会话，但 Pi 未接入，消息未提交。请在运行中列表检查窗口。",
         )
     })?;
-    perform(
-        &state.hub,
-        bridge,
-        session,
-        Operation::Prompt {
-            text,
-            file: Some(path),
-        },
-    )
-    .await?;
-    Ok(Json(json!({"id":id,"bridge":bridge})))
+    let queued = perform(&state.hub, bridge, session, input.operation(Some(path))).await?;
+    Ok(Json(json!({"id":id,"bridge":bridge,"queued":queued})))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn historical_image_prompt_hides_attachment_notes_but_keeps_the_message() {
+        let note = "[Image: original 1206x2622, displayed at 920x2000. Multiply coordinates by 1.31 to map to original image.]";
+        let path = "/private/var/folders/vm/example/T/kitty-dropped-files-23B9-9FA1/验收 截屏.jpg";
+        let body = format!("请看**这张图**\n{note}\n{path}\n并保留 /repo/原图.jpg");
+        let prompt = json!({"role":"user","content":[
+            {"type":"text","text":body},
+            {"type":"image","mimeType":"image/jpeg","data":"/9j/"}
+        ]});
+        let mut items = Default::default();
+        project_history(&mut items, &prompt, 1);
+        let mut item = items.pop_front().unwrap();
+        item.render_markdown();
+        assert_eq!(item.text, "请看**这张图**\n并保留 /repo/原图.jpg");
+        assert!(item.html.contains("<strong>这张图</strong>"));
+        assert_eq!(item.attachments.len(), 1);
+        assert_eq!(prompt["content"][0]["text"], body);
+
+        item.text = note.into();
+        item.attachments.clear();
+        item.render_markdown();
+        assert_eq!(item.text, note);
+    }
+
+    #[test]
+    fn gallery_includes_old_branch_images_and_preserves_display_order() {
+        let image = json!({"type":"image","mimeType":"image/jpeg","data":"/9j/"});
+        let mut lines = vec![json!({"type":"session"})];
+        let mut add = |id: String, parent: Option<String>, message: serde_json::Value| {
+            lines.push(json!({"type":"message","id":id,"parentId":parent,"message":message}));
+        };
+        let mut parent = None;
+        for i in 0..130 {
+            let id = format!("u{i}");
+            let content = if i == 0 {
+                json!([image.clone()])
+            } else {
+                json!("继续")
+            };
+            add(id.clone(), parent, json!({"role":"user","content":content}));
+            parent = Some(id);
+        }
+        add(
+            "detached".into(),
+            Some("u0".into()),
+            json!({"role":"user","content":[image.clone()]}),
+        );
+        add(
+            "call".into(),
+            parent,
+            json!({"role":"assistant","content":[
+                {"type":"toolCall","name":"read","id":"first"},
+                {"type":"toolCall","name":"read","id":"second"},
+            ]}),
+        );
+        add(
+            "r2".into(),
+            Some("call".into()),
+            json!({"role":"toolResult","toolName":"read","toolCallId":"second","content":[image.clone()]}),
+        );
+        add(
+            "r1".into(),
+            Some("r2".into()),
+            json!({"role":"toolResult","toolName":"read","toolCallId":"first","content":[image.clone()]}),
+        );
+        add(
+            "last".into(),
+            Some("r1".into()),
+            json!({"role":"user","content":[image.clone()]}),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gallery.jsonl");
+        fs::write(
+            &path,
+            lines
+                .iter()
+                .map(|entry| format!("{entry}\n"))
+                .collect::<String>(),
+        )
+        .unwrap();
+        let mut recent = Vec::new();
+        session::visit_web_messages(&path, 120, |user, _, _| recent.push(user)).unwrap();
+        assert!(!recent.contains(&1));
+        let gallery = gallery_index(&path).unwrap();
+        assert_eq!(
+            gallery
+                .iter()
+                .map(|photo| photo.id.as_str())
+                .collect::<Vec<_>>(),
+            ["upload-1-0", "first", "second", "upload-131-0"]
+        );
+        assert_eq!(
+            gallery_ids_for(&gallery, vec![("old-live-id".into(), Arc::from("/9j/"))]),
+            ["upload-1-0", "first", "second", "old-live-id"]
+        );
+        let old = &gallery[0];
+        let stored = session::web_message_at(&path, old.offset).unwrap();
+        assert_eq!(stored["content"][old.block], image);
+    }
 
     #[test]
     fn directory_label_only_abbreviates_paths_inside_home() {

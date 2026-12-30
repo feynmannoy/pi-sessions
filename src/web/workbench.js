@@ -8,8 +8,10 @@ function icon(id) {
 const spin = () => Object.assign(node('span','','spin'),{ariaHidden:'true'});
 const clock = new Intl.DateTimeFormat('zh-CN',{hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
 const labels = {idle:'已同步',working:'Pi 正在处理…',thinking:'Pi 正在思考…',replying:'Pi 正在回复…'};
-let page='home', paired=false, checked=false, online=false, timer,generation=0, active,state, written='', listKey='', sending=false,pending, stopping=false, stopRound, switchingModel=false, modelKey='';
+let page='home', paired=false, checked=false, online=false, timer,generation=0, active,state, written='', listKey='', sending=false,pending, switchingModel=false, modelKey='';
 let previousStructure, previousPartial;
+let photos=[], photoRevision=0, preparingPhotos=false;
+let conversationPhotos=[], galleryPath='', expandedPhotos=new Set();
 const reduced=matchMedia('(prefers-reduced-motion: reduce)');
 const titleAnimations=new WeakMap();
 function stopTitle(el){titleAnimations.get(el)?.cancel();titleAnimations.delete(el);el.classList.remove('moving','full');}
@@ -61,18 +63,16 @@ function header() {
 function updateControls() {
  const ready=online&&!!state&&(!active?.live||!!active.bridge);
  const busy=!!state?.status&&state.status!=='idle';
- const canStop=!!active?.live&&busy&&!!state.round;
  $('prompt').disabled=!ready;
- $('send').hidden=canStop;
- $('send').disabled=!ready||busy||sending||!!pending||!$('prompt').value.trim();
- $('stop').hidden=!canStop;
- $('stop').disabled=!ready||stopping||stopRound===state?.round;
- $('stop').textContent=stopping||(busy&&stopRound===state?.round)?'正在停止…':'停止';
- const canSwitch=ready&&!busy&&!sending&&!pending&&!stopping&&!switchingModel&&!!state?.models?.length&&!!state?.model;
+ $('attach-photo').disabled=!ready||sending||preparingPhotos||(active.live&&!state.acceptsImages)||photos.length>=4;
+ $('send').disabled=!ready||sending||preparingPhotos||!!pending||(!photos.length&&!$('prompt').value.trim());
+ for(const remove of $('photo-draft').querySelectorAll('.photo-remove'))remove.disabled=sending||preparingPhotos;
+ const canSwitch=ready&&!busy&&!sending&&!pending&&!switchingModel&&!!state?.models?.length&&!!state?.model;
  $('switch-model').disabled=!canSwitch;
  $('switch-model').toggleAttribute('aria-busy',switchingModel);
 }
 function show(next) {
+ if(next!=='chat'){if($('photo-viewer').open)$('photo-viewer').close();clearPhotos();queuedNotice('');}
  if(next!=='chat')for(const id of ['model-picker','workspace-picker']){
   const picker=$(id);if(picker.matches(':popover-open'))picker.hidePopover();
  }
@@ -118,7 +118,7 @@ function rows(data) {
 }
 function enter(row){
  for(const id of ['model-picker','workspace-picker'])if($(id).matches(':popover-open'))$(id).hidePopover();
- active=row; state=undefined; pending=undefined; stopRound=undefined; switchingModel=false; modelKey=''; written=''; $('thread').replaceChildren(); $('prompt').value='';
+ active=row; state=undefined; pending=undefined; expandedPhotos.clear(); clearPhotos(); queuedNotice(''); switchingModel=false; modelKey=''; written=''; $('thread').replaceChildren(); $('prompt').value='';
  $('chat-note').hidden=true; $('send-error').hidden=true; note('正在读取会话…'); updateUsage(); updateControls(); show('chat');
 }
 function reveal(id){
@@ -201,6 +201,14 @@ function bashLabel(command){
  const name=(match?.[1]??match?.[2]??match?.[3]??'').split('/').at(-1);
  return name&&!name.startsWith('-')?name:'';
 }
+const kittyImagePath=/(?:\/private)?\/var\/folders\/[^/\s]+\/[^/\s]+\/T\/kitty-dropped-files-[a-z0-9-]+\/([^/\n\r"'<>`]+?\.(?:png|jpe?g|gif|webp|heic|heif|avif|bmp|tiff?))(?=$|[\s"'<>`)\],，。])/gi;
+function displayPhotoPaths(text,hidePathOnly=false){
+ return text.replace(kittyImagePath,(path,name,offset,source)=>{
+  const lineStart=source.lastIndexOf('\n',offset-1)+1,end=source.indexOf('\n',offset);
+  const before=source.slice(lineStart,offset).trim(), after=source.slice(offset+path.length,end<0?undefined:end).trim();
+  return hidePathOnly&&!before&&!after?'':name.replaceAll('\\ ',' ');
+ });
+}
 function toolRow(item,expanded){
  const tool=item.tool, name=tool.name, state=tool.state, args=jsonValue(tool.args)||{};
  const [label,mark]=Object.hasOwn(toolLabels,name)?toolLabels[name]:[name||'工具记录','terminal'];
@@ -222,13 +230,13 @@ function toolRow(item,expanded){
  output.dataset.scroll=tool.id;
  let text=item.text||((state==='running'||state==='queued')?tool.progress:'')||'';
  if(state==='failed'){
-  const first=text.split('\n',1)[0], limit=[...first].slice(0,160).join('');
+  const raw=text.split('\n',1)[0], first=displayPhotoPaths(raw), limit=[...first].slice(0,160).join('');
   body.append(node('p',limit?(limit===first?limit:limit+'…'):'工具未能完成，请检查输入后重试。','failure'));
-  text=text.slice(limit.length).trimStart();
+  text=text.slice(limit===first?raw.length:limit.length+(raw.length-first.length)).trimStart();
  }
- if(fileOp)output.append(node('pre',path));
- else if(name==='bash'&&typeof args.command==='string')output.append(node('pre',`$ ${args.command}`));
- else if(input)output.append(node('pre',input));
+ if(fileOp)output.append(node('pre',displayPhotoPaths(path)));
+ else if(name==='bash'&&typeof args.command==='string')output.append(node('pre',displayPhotoPaths(`$ ${args.command}`)));
+ else if(input)output.append(node('pre',displayPhotoPaths(input)));
  if(name==='edit'&&state==='done'){
   const patch=node('pre');
   for(const edit of (Array.isArray(args.edits)?args.edits:[args]).slice(0,16)){
@@ -238,27 +246,132 @@ function toolRow(item,expanded){
   if(patch.childElementCount)output.append(patch);
  }
  if(name==='write'&&state==='done'&&typeof args.content==='string')output.append(node('pre',args.content));
- if(text)output.append((['web_search','fetch_content','tool_search'].includes(name)?linksFor(text):undefined)||node('pre',text));
+ if(text)output.append((['web_search','fetch_content','tool_search'].includes(name)?linksFor(text):undefined)||node('pre',displayPhotoPaths(text)));
  if(!output.childElementCount&&!body.childElementCount&&!item.image)body.append(node('p',state==='done'?'没有文本输出。':state==='unfinished'?'没有收到最终输出。':'尚无输出。','meta'));
  if(output.childElementCount)body.append(output);
  details.append(body);return details;
 }
-function toolImage(tool,imageBase){
- const name=jsonValue(tool.args)?.path?.split(/[\\/]/).filter(Boolean).at(-1);
- const link=node('a','','tool-image'), img=node('img'), caption=node('span',name?`打开原图 · ${name}`:'打开原图');
- link.href=`${imageBase}/${encodeURIComponent(tool.id)}`;link.target='_blank';link.rel='noopener';
- img.alt=name||'工具返回的图片';img.loading='lazy';
- img.onerror=()=>{img.hidden=true;caption.textContent='预览不可用，尝试打开原图';};
- img.src=link.getAttribute('href');link.append(img,caption);return link;
+function imageGroup(pictures){
+ const set=node('div','','photo-set'), group=node('div','','photo-group'), key=pictures[0].id;
+ const open=(picture,button)=>openConversationPhoto(picture,button);
+ if(pictures.length>1){
+  const row=node('div','','photo-stack-row'),stack=photoThumb(pictures[0],button=>open(pictures[0],button)), toggle=node('button','','photo-toggle'), label=node('span');
+  stack.classList.add('photo-stack');stack.setAttribute('aria-label','打开这组 '+pictures.length+' 张图片');
+  stack.dataset.photoControl=key+'/cover';toggle.dataset.photoControl=key+'/toggle';
+  for(const picture of pictures.slice(1,3)){
+   const img=node('img','','photo-layer');img.src=picture.src;img.alt='';img.loading='lazy';
+   img.onerror=()=>{img.hidden=true;};stack.append(img);
+  }
+  toggle.type='button';toggle.append(label);
+  group.id='photos-'+key;toggle.setAttribute('aria-controls',group.id);
+  const render=()=>{
+   const expanded=expandedPhotos.has(key);row.classList.toggle('expanded',expanded);
+   group.hidden=!expanded;stack.hidden=expanded;toggle.setAttribute('aria-expanded',String(expanded));
+   label.textContent=expanded?'收起':'展开 '+pictures.length+' 张';
+  };
+  toggle.onclick=()=>{
+   if(expandedPhotos.has(key))expandedPhotos.delete(key);else expandedPhotos.add(key);
+   render();if(!group.hidden)group.scrollIntoView({block:'nearest'});
+  };
+  row.append(stack,toggle);set.append(row);render();
+ }else set.classList.add('single');
+ group.dataset.count=Math.min(4,pictures.length);
+ for(const picture of pictures){
+  const thumb=photoThumb(picture,button=>open(picture,button));thumb.dataset.photoControl=picture.id+'/thumb';group.append(thumb);
+ }
+ set.append(group);return set;
 }
+async function openConversationPhoto(picture,button){
+ const local=conversationPhotos.slice(), path=galleryPath;
+ const start=local.findIndex(item=>item.id===picture.id);
+ if(start<0)return;
+ openPhotos(local,start,button);
+ const ticket=photoVersion;
+ if(!path)return;
+ try{
+  const response=await get(path);if(!response.ok)return;
+  const ids=await response.json();if(ticket!==photoVersion||!$('photo-viewer').open)return;
+  const known=new Map(local.map(item=>[item.id,item]));
+  const items=ids.map((id,i)=>known.get(id)||{id,src:imageUrl(picture.base,id),name:'会话图片 '+(i+1)});
+  const stored=new Set(ids);
+  for(let i=local.length-1;i>=0;i--){
+   const item=local[i];if(stored.has(item.id))continue;
+   const next=items.findIndex(entry=>entry.id===local[i+1]?.id);
+   if(next<0)items.push(item);else items.splice(next,0,item);
+  }
+  const current=gallery[photoIndex]?.id, index=items.findIndex(item=>item.id===current);
+  if(index<0)return;
+  gallery=items;photoIndex=index;updatePhoto();
+ }catch{} // Still allow viewing the pictures already in the chat.
+}
+function photoThumb(picture, open){
+ const button=node('button','','tool-image photo-thumb'), img=node('img'), unavailable=node('span','预览不可用');
+ button.type='button';button.setAttribute('aria-label','查看 '+picture.name);
+ img.alt='';img.className='photo-front';img.loading='lazy';unavailable.hidden=true;
+ img.onerror=()=>{img.hidden=true;unavailable.hidden=false;};
+ img.src=picture.src;button.append(img,unavailable);button.onclick=()=>open(button);
+ return button;
+}
+let gallery=[], photoIndex=0, photoTrigger, photoGesture, photoSwiped=false, photoVersion=0;
+const photoViewer=$('photo-viewer'), photoStage=$('photo-stage');
+function openPhotos(pictures,index,trigger){
+ photoVersion++;gallery=pictures;photoIndex=index;photoTrigger=trigger;photoGesture=undefined;photoSwiped=false;
+ updatePhoto();photoViewer.showModal();photoViewer.focus({preventScroll:true});
+}
+function updatePhoto(){
+ const {src,name}=gallery[photoIndex], image=$('photo-large');
+ image.alt=name;
+ if(image.getAttribute('src')!==src){image.hidden=false;$('photo-unavailable').hidden=true;image.src=src;}
+ $('photo-counter').textContent=(photoIndex+1)+' / '+gallery.length;
+ $('photo-prev').disabled=photoIndex===0;$('photo-next').disabled=photoIndex===gallery.length-1;
+}
+function stepPhoto(step){
+ const next=photoIndex+step;
+ if(next<0||next>=gallery.length)return;
+ photoIndex=next;updatePhoto();
+}
+photoViewer.onclick=e=>{
+ if(!photoSwiped&&(e.target===photoViewer||e.target===photoStage))photoViewer.close();
+ photoSwiped=false;
+};
+photoViewer.onclose=()=>{
+ const trigger=photoTrigger;photoTrigger=undefined;gallery=[];photoVersion++;
+ $('photo-large').removeAttribute('src');
+ const replacement=trigger?.dataset.photoControl&&[...$('thread').querySelectorAll('[data-photo-control]')].find(el=>el.dataset.photoControl===trigger.dataset.photoControl);
+ if(trigger?.isConnected)trigger.focus({preventScroll:true});
+ else if(replacement)replacement.focus({preventScroll:true});
+ else if(page==='chat')$('chat').focus({preventScroll:true});
+};
+$('photo-large').onerror=()=>{if(!photoViewer.open)return;$('photo-large').hidden=true;$('photo-unavailable').hidden=false;};
+$('photo-prev').onclick=()=>stepPhoto(-1);$('photo-next').onclick=()=>stepPhoto(1);
+photoViewer.onkeydown=e=>{
+ if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();stepPhoto(e.key==='ArrowLeft'?-1:1);}
+};
+photoViewer.onpointerdown=e=>{
+ if(!e.isPrimary||e.button!==0)return;
+ photoSwiped=false;
+ if(!photoStage.contains(e.target))return;
+ photoGesture={id:e.pointerId,x:e.clientX,y:e.clientY};e.target.setPointerCapture(e.pointerId);
+};
+photoStage.onpointerup=e=>{
+ if(photoGesture?.id!==e.pointerId)return;
+ const dx=e.clientX-photoGesture.x,dy=e.clientY-photoGesture.y;photoGesture=undefined;
+ photoSwiped=Math.hypot(dx,dy)>12;
+ if(Math.abs(dx)>40&&Math.abs(dx)>Math.abs(dy)*1.3)stepPhoto(dx<0?1:-1);
+};
+photoStage.onpointercancel=()=>{photoGesture=undefined;};
+function imageUrl(base,id){return base+'/'+encodeURIComponent(id);}
 function avatar(kind){
  const img=node('img','','avatar'); img.src=`/avatars/${kind}.jpg`; img.alt=''; img.width=36; img.height=36; img.draggable=false; img.setAttribute('aria-hidden','true'); return img;
 }
-function message(text,html,extra=''){
- const body=node('div',text,extra||'message');
+function message(text,html,extra='',hidePathOnly=false){
+ const body=node('div',displayPhotoPaths(text,hidePathOnly),extra||'message');
  if(!html)return body;
  // Only the Rust renderer produces HTML; plain text is used otherwise.
  body.classList.add('markdown');body.innerHTML=html;
+ const walker=document.createTreeWalker(body,NodeFilter.SHOW_TEXT);
+ while(walker.nextNode())walker.currentNode.data=displayPhotoPaths(walker.currentNode.data,hidePathOnly);
+ if(hidePathOnly)for(const line of body.querySelectorAll('p'))if(!line.textContent.trim()&&!line.querySelector('img'))line.remove();
  for(const table of body.querySelectorAll('table')){
   const wrapper=node('div','','table-scroll');
   wrapper.tabIndex=0;wrapper.setAttribute('role','region');wrapper.setAttribute('aria-label','表格');
@@ -273,6 +386,14 @@ function turnGroups(items){
   else turn.parts.push(item);
  }
  return turns.filter(t=>t.user!==undefined||t.parts.length);
+}
+function userPictures(user,base){
+ return base?(user?.attachments||[]).map(({id},i)=>({id,base,src:imageUrl(base,id),name:'你的图片 '+(i+1)})):[];
+}
+function replyPictures(parts,base){
+ return base?parts.filter(item=>item.image&&item.tool).map(({tool},i)=>({
+  id:tool.id,base,src:imageUrl(base,tool.id),name:jsonValue(tool.args)?.path?.split(/[\\/]/).filter(Boolean).at(-1)||'工具图片 '+(i+1),
+ })):[];
 }
 function addReply(thread,turn,index,liveText,partial,partialHtml,progress,progressHtml,expanded,imageBase){
  const article=node('article','','reply-turn');article.setAttribute('aria-label','Pi 的回复');article.append(avatar('pi'));
@@ -291,7 +412,8 @@ function addReply(thread,turn,index,liveText,partial,partialHtml,progress,progre
  if(stopped)track.append(node('p','已停止回复','phase'));
  if(track.childElementCount){timeline.append(track);activity.append(timeline);article.append(activity);}
  for(const item of parts.slice(boundary+1))if(item.kind==='assistant')article.append(message(item.text,item.html));
- if(imageBase)for(const item of parts)if(item.image&&item.tool)article.append(toolImage(item.tool,imageBase));
+ const pictures=replyPictures(parts,imageBase);
+ if(pictures.length)article.append(imageGroup(pictures));
  if(partial){const body=message(partial,partialHtml);body.dataset.partial='';article.append(body);}
  thread.append(article);
 }
@@ -352,8 +474,11 @@ function positionStatusPicker(picker){
  if(!picker.matches(':popover-open'))return;
  const bar=$('composer').querySelector('.statusbar').getBoundingClientRect();
  const width=picker.getBoundingClientRect().width;
- picker.style.bottom=`${Math.max(8,innerHeight-bar.top+8)}px`;
- picker.style.maxHeight=`${Math.max(120,bar.top-16)}px`;
+ const viewport=window.visualViewport, model=picker.id==='model-picker';
+ const edge=model&&viewport?Math.min(bar.top,viewport.offsetTop+viewport.height):bar.top;
+ picker.style.bottom=`${Math.max(8,innerHeight-edge+8)}px`;
+ if(model)picker.style.setProperty('--model-room',`${Math.max(0,edge-(viewport?.offsetTop||0)-16)}px`);
+ else picker.style.maxHeight=`${Math.max(120,bar.top-16)}px`;
  picker.style.left=`${Math.max(8,Math.min(bar.left,innerWidth-width-8))}px`;
 }
 async function chooseModel(item){
@@ -402,12 +527,20 @@ function renderChat(){
  const positions=new Map([...thread.querySelectorAll('[data-scroll]')].map(el=>[el.dataset.scroll,{top:el.scrollTop,tail:el.classList.contains('activity-scroll')&&nearEnd(el)}]));
  const focused=thread.contains(document.activeElement)?document.activeElement:undefined;
  const toolFocus=focused?.closest('details')?.dataset.key;
- const paneFocus=focused?.dataset.scroll;
- const groups=turnGroups([...snapshot.items,...(pending?[{kind:'user',text:pending.text}]:[])]);
+ const paneFocus=focused?.dataset.scroll, photoFocus=focused?.dataset.photoControl;
+ const groups=turnGroups([...snapshot.items,...(pending?.text?[{kind:'user',text:pending.text}]:[])]);
  if(!groups.length&&busy)groups.push({parts:[]});
+ conversationPhotos=groups.flatMap(({user,parts})=>[...userPictures(user,imageBase),...replyPictures(parts,imageBase)]);
+ galleryPath=!imageBase?'':active.live?`/api/windows/${active.bridge}/images/${encodeURIComponent(snapshot.session)}`:`/api/history/${active.id}/images`;
  const fragment=document.createDocumentFragment();
  for(const [i,turn] of groups.entries()){
-  if(turn.user!==undefined){const user=node('article','','event mine');user.setAttribute('aria-label','你的消息');user.append(message(turn.user.text,turn.user.html),avatar('user'));fragment.append(user);}
+  if(turn.user!==undefined){
+   const user=node('article','','event mine'), content=node('div','','user-content');user.setAttribute('aria-label','你的消息');
+   const pictures=userPictures(turn.user,imageBase);
+   if(turn.user.text){const body=message(turn.user.text,turn.user.html,'',!!pictures.length);if(body.textContent.trim())content.append(body);}
+   if(pictures.length)content.append(imageGroup(pictures));
+   user.append(content,avatar('user'));fragment.append(user);
+  }
   const current=i===groups.length-1;
   if(turn.parts.length||(current&&busy))addReply(fragment,turn,i,current?liveText:'',current?partial:'',snapshot.partialHtml,current?progress:'',snapshot.partialProgressHtml,expanded,imageBase);
  }
@@ -420,13 +553,14 @@ function renderChat(){
   else if(el.classList.contains('activity-scroll'))el.scrollTop=el.scrollHeight;
   if(paneFocus===el.dataset.scroll&&el.tabIndex>=0)el.focus({preventScroll:true});
  }
+ if(photoFocus)[...thread.querySelectorAll('[data-photo-control]')].find(el=>el.dataset.photoControl===photoFocus)?.focus({preventScroll:true});
  if(toolFocus&&!paneFocus)[...thread.querySelectorAll('details')].find(el=>el.dataset.key===toolFocus)?.querySelector('summary').focus({preventScroll:true});
  if(stick)scroll.scrollTop=scroll.scrollHeight;
 }
 function transcript(next){
- if(state?.session&&next.session&&state.session!==next.session){$('prompt').value='';pending=undefined;stopRound=undefined;}
+ if(state?.session&&next.session&&state.session!==next.session){$('prompt').value='';pending=undefined;expandedPhotos.clear();if($('photo-viewer').open)$('photo-viewer').close();clearPhotos();queuedNotice('');}
  if(pending&&(JSON.stringify(next.items)!==pending.items||Date.now()>pending.until))pending=undefined;
- if(next.status==='idle')stopRound=undefined;
+ if(next.status==='idle'&&state?.status&&state.status!=='idle')queuedNotice('');
  state=next;header();updateControls();updateUsage();renderChat();
 }
 function note(text){ $('chat-note').textContent=text; $('chat-note').hidden=!text; }
@@ -571,12 +705,17 @@ $('session-form').onsubmit=async e=>{
  }finally{acting=false;save.disabled=mode==='create'&&!$('folder').value.trim();}
 };
 window.addEventListener('resize',()=>{for(const id of ['model-picker','workspace-picker'])positionStatusPicker($(id));scrollRegions();});
+window.visualViewport?.addEventListener('resize',()=>positionStatusPicker($('model-picker')));
 $('workspace-picker').addEventListener('toggle',()=>positionStatusPicker($('workspace-picker')));
 $('model-picker').addEventListener('toggle',()=>{
  if(!$('model-picker').matches(':popover-open'))return;
  positionStatusPicker($('model-picker'));
  const selected=$('model-options').querySelector('[aria-pressed="true"]')||$('model-options').querySelector('button');
- selected?.focus();
+ if(selected){
+  selected.focus({preventScroll:true});
+  const list=$('model-options');
+  list.scrollTop+=selected.getBoundingClientRect().top-list.getBoundingClientRect().top;
+ }
 });
 $('thread').addEventListener('toggle',()=>requestAnimationFrame(scrollRegions),true);
 const scrollTimers=new WeakMap(), chatPanel=$('chat');
@@ -614,37 +753,95 @@ chatPanel.addEventListener('scroll',event=>{
  el.setAttribute('data-scrolling','');clearTimeout(scrollTimers.get(el));
  if(!coarsePointer.matches)scrollTimers.set(el,setTimeout(()=>el.removeAttribute('data-scrolling'),650));
 },{capture:true,passive:true});
+function queuedNotice(text){$('queue-status').textContent=text;$('queue-status').hidden=!text;}
+function draftPhotos(){
+ const draft=$('photo-draft');draft.hidden=!photos.length;
+ draft.replaceChildren(...photos.map((photo,index)=>{
+  const item=node('div'),remove=node('button','','btn photo-remove');remove.type='button';
+  remove.setAttribute('aria-label','移除 '+photo.name);remove.append(icon('cross'));
+  remove.onclick=()=>{
+   photos.splice(index,1);URL.revokeObjectURL(photo.src);draftPhotos();
+   (draft.children[Math.min(index,photos.length-1)]?.lastElementChild??$('attach-photo')).focus({preventScroll:true});
+  };
+  item.append(photoThumb(photo,button=>openPhotos(photos.slice(),index,button)),remove);return item;
+ }));
+ updateControls();
+}
+function clearPhotos(){
+ photoRevision++;preparingPhotos=false;
+ for(const photo of photos)URL.revokeObjectURL(photo.src);
+ photos=[];draftPhotos();
+}
+async function preparePhoto(file){
+ const mime=/^image\/(jpeg|png|gif|webp)$/;
+ if(mime.test(file.type)&&file.size<=2*1024*1024)return file;
+ if(file.size>25*1024*1024)throw Error('图片太大，请选择 25 MiB 以下的图片。');
+ const url=URL.createObjectURL(file);
+ try{
+  const img=new Image();img.src=url;await img.decode();
+  const scale=Math.min(1,1600/Math.max(img.naturalWidth,img.naturalHeight));
+  const canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(img.naturalWidth*scale));canvas.height=Math.max(1,Math.round(img.naturalHeight*scale));
+  const ctx=canvas.getContext('2d');ctx.fillStyle='white';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(img,0,0,canvas.width,canvas.height);
+  const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',0.82));
+  if(blob&&blob.size<=2*1024*1024)return blob;
+ }catch{}finally{URL.revokeObjectURL(url);}
+ throw Error('无法预览这张图片，请换一张 JPEG、PNG、GIF 或 WebP 图片。');
+}
+function encodedPhoto(photo){
+ return new Promise((resolve,reject)=>{
+  const reader=new FileReader();
+  reader.onload=()=>resolve({mimeType:photo.blob.type,data:reader.result.split(',')[1]});
+  reader.onerror=()=>reject(Error('无法读取这张图片，请重新选择。'));
+  reader.readAsDataURL(photo.blob);
+ });
+}
+$('attach-photo').onclick=()=>$('photo-input').click();
+$('photo-input').onchange=async event=>{
+ const files=[...event.target.files];event.target.value='';
+ if(!files.length||$('attach-photo').disabled)return;
+ const revision=photoRevision, slots=4-photos.length;let problem=files.length>slots?'每条消息最多添加 4 张图片。':'';
+ preparingPhotos=true;updateControls();
+ for(const file of files.slice(0,slots)){
+  try{
+   const blob=await preparePhoto(file);if(revision!==photoRevision)return;
+   photos.push({src:URL.createObjectURL(blob),blob,name:file.name});
+  }catch(error){problem=error.message;}
+  if(revision!==photoRevision)return;
+ }
+ preparingPhotos=false;draftPhotos();
+ $('send-error').textContent=problem;$('send-error').hidden=!problem;
+};
 $('prompt').oninput=updateControls;
 $('compose').onsubmit=async event=>{
  event.preventDefault();if($('send').disabled)return;
- const text=$('prompt').value.trim(), target=active, seq=generation, previous=state;
+ const input=$('prompt').value,text=input.trim(),target=active,seq=generation,previous=state,revision=photoRevision;
  const draft={text,previous,items:JSON.stringify(previous.items),until:Infinity};
- pending=draft;sending=true;$('send-error').hidden=true;
- const input=$('prompt').value;$('prompt').value='';
+ if(!previous.status||previous.status==='idle')pending=draft;
+ sending=true;$('send-error').hidden=true;$('prompt').value='';
  updateControls();updateUsage();renderChat();
- $('chat').scrollTop=$('chat').scrollHeight;
+ if(pending)$('chat').scrollTop=$('chat').scrollHeight;
  try{
-  const res=target.live?await checkedPost(`/api/windows/${target.bridge}/prompt`,{session:previous.session,text}):
-   await checkedPost(`/api/history/${target.id}/prompt`,{text},27000);
+  const images=await Promise.all(photos.map(encodedPhoto));
+  if(seq!==generation||revision!==photoRevision)return;
+  const body=images.length?{text,images}:{text};
+  const res=target.live?await checkedPost('/api/windows/'+target.bridge+'/prompt',{session:previous.session,...body},18000):
+   await checkedPost('/api/history/'+target.id+'/prompt',body,27000);
   const resumed=target.live?null:await res.json();
-  if(seq===generation){
-   draft.until=Date.now()+4000;
-   if(resumed){Object.assign(active,resumed,{live:true});state=undefined;refresh();}
-   else refresh();
+  if(seq===generation&&revision===photoRevision){
+   clearPhotos();draft.until=Date.now()+4000;
+   if(res.status===202||resumed?.queued){
+    if(pending===draft)pending=undefined;
+    queuedNotice('已排队 · 当前任务结束后处理');
+   }
+   if(resumed){Object.assign(active,resumed,{live:true});state=undefined;}
+   refresh();
   }
  }catch(error){
-  if(seq===generation&&paired){
-   if(pending===draft){pending=undefined;if(!$('prompt').value)$('prompt').value=input;}
-   $('send-error').textContent=errorMessage(error);$('send-error').hidden=false;
+  if(seq===generation&&paired&&revision===photoRevision){
+   if(pending===draft)pending=undefined;
+   if(!$('prompt').value)$('prompt').value=input;
+   $('send-error').textContent=error.status===413?'图片太大，请减少图片后重试。':errorMessage(error);$('send-error').hidden=false;
   }
  }finally{sending=false;updateControls();updateUsage();renderChat();}
-};
-$('stop').onclick=async()=>{
- if($('stop').disabled||$('stop').hidden)return;
- const seq=generation, {session,round}=state;
- stopping=true;stopRound=round;$('send-error').hidden=true;updateControls();
- try{await checkedPost(`/api/windows/${active.bridge}/abort`,{session,round});if(seq===generation)refresh();}
- catch(error){if(seq===generation&&paired){stopRound=undefined;$('send-error').textContent=errorMessage(error);$('send-error').hidden=false;}}
- finally{stopping=false;updateControls();}
 };
 show('home');

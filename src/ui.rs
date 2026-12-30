@@ -624,8 +624,15 @@ fn draw_dialog(
                 format!("Pairing code: {}", info.code),
                 "Same Wi-Fi · one use · expires in 5 minutes".into(),
             ];
-            if let Some(hash) = &info.fingerprint {
-                lines.push("Local certificate SHA-256 (first half / second half):".into());
+            if let Some(ca) = &info.ca {
+                let certificate = std::env::home_dir()
+                    .and_then(|home| ca.certificate.strip_prefix(home).ok())
+                    .map(|path| format!("~/{}", path.display()))
+                    .unwrap_or_else(|| ca.certificate.display().to_string());
+                lines.push("First use: install and trust this CA on your phone once.".into());
+                lines.push(certificate);
+                lines.push("Root certificate SHA-256 (two halves):".into());
+                let hash = &ca.fingerprint;
                 lines.push(hash[..32].into());
                 lines.push(hash[32..].into());
             }

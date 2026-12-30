@@ -437,7 +437,11 @@ fn branch_order(entries: &[Entry]) -> Vec<usize> {
 }
 
 #[cfg(unix)]
-pub(crate) fn visit_recent_messages(path: &Path, mut visit: impl FnMut(&Value)) -> io::Result<()> {
+pub(crate) fn visit_web_messages(
+    path: &Path,
+    limit: usize,
+    mut visit: impl FnMut(usize, u64, &Value),
+) -> io::Result<()> {
     let mut reader = BufReader::new(File::open(path)?);
     let mut line = Vec::new();
     let mut offset = reader.read_until(b'\n', &mut line)? as u64;
@@ -448,6 +452,7 @@ pub(crate) fn visit_recent_messages(path: &Path, mut visit: impl FnMut(&Value)) 
         ));
     }
     let mut entries = Vec::new();
+    let mut users = Vec::new();
     loop {
         line.clear();
         let len = reader.read_until(b'\n', &mut line)?;
@@ -459,23 +464,35 @@ pub(crate) fn visit_recent_messages(path: &Path, mut visit: impl FnMut(&Value)) 
             if value["type"] == "message" {
                 entry.message = Some(offset);
             }
+            users.push(value["message"]["role"] == "user");
             entries.push(entry);
         }
         offset += len as u64;
     }
-    let recent = branch_order(&entries)
+    let mut user = 0;
+    let offsets = branch_order(&entries)
         .into_iter()
-        .rev()
-        .filter_map(|i| entries[i].message)
-        .take(120)
+        .filter_map(|i| {
+            user += usize::from(users[i]);
+            entries[i].message.map(|offset| (user, offset))
+        })
         .collect::<Vec<_>>();
-    for offset in recent.into_iter().rev() {
+    for &(user, offset) in &offsets[offsets.len().saturating_sub(limit)..] {
         reader.seek(SeekFrom::Start(offset))?;
         line.clear();
         reader.read_until(b'\n', &mut line)?;
-        visit(&json(&line)["message"]);
+        visit(user, offset, &json(&line)["message"]);
     }
     Ok(())
+}
+
+#[cfg(unix)]
+pub(crate) fn web_message_at(path: &Path, offset: u64) -> io::Result<Value> {
+    let mut reader = BufReader::new(File::open(path)?);
+    reader.seek(SeekFrom::Start(offset))?;
+    let mut line = Vec::new();
+    reader.read_until(b'\n', &mut line)?;
+    Ok(json(&line)["message"].take())
 }
 
 enum PreviewItem {

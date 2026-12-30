@@ -8,20 +8,22 @@ import {connect} from 'node:tls';
 import {createHash,X509Certificate} from 'node:crypto';
 import {setTimeout as sleep} from 'node:timers/promises';
 
-const [url,chrome,code,fingerprint] = process.argv.slice(2);
+const [url,chrome,code,fingerprint,caPath] = process.argv.slice(2);
 const address = new URL(url), token = address.hash.slice(1), lan = address.protocol==='https:';
-async function until(check,title) {
- for (let i=0;i<120;i++) { const value = await check(); if (value) return value; await sleep(50); }
+async function until(check,title,attempts=120) {
+ for (let i=0;i<attempts;i++) { const value = await check(); if (value) return value; await sleep(50); }
  assert.fail(`未等到：${title}`);
 }
 const api = `${address.origin}/api/windows`;
 const certArgs=[];
 if(lan){
+ const ca=new X509Certificate(await readFile(caPath));
+ assert.equal(ca.fingerprint256.replaceAll(':','').toLowerCase(),fingerprint);
+ // Validate the real chain before pinning the verified leaf in the isolated Chrome profile.
  const spki=await new Promise((resolve,reject)=>{
-  const socket=connect({host:address.hostname,port:Number(address.port),rejectUnauthorized:false},()=>{
+  const socket=connect({host:address.hostname,port:Number(address.port),ca:ca.toString()},()=>{
    try{
     const cert=new X509Certificate(socket.getPeerCertificate().raw);
-    assert.equal(cert.fingerprint256.replaceAll(':','').toLowerCase(),fingerprint);
     resolve(createHash('sha256').update(cert.publicKey.export({type:'spki',format:'der'})).digest('base64'));
    }catch(e){reject(e);}finally{socket.end();}
   });
@@ -73,6 +75,11 @@ try {
  const post=(path,data)=>js(`fetch(${JSON.stringify(path)},{method:'POST',headers:{'Content-Type':'application/json'},body:${JSON.stringify(JSON.stringify(data))}}).then(r=>r.status)`);
  const input=(id,value)=>js(`{const input=document.getElementById(${JSON.stringify(id)});input.value=${JSON.stringify(value)};input.dispatchEvent(new Event('input'));}`);
  const send=async text=>{await until(()=>js(`!document.getElementById('prompt').disabled`),'输入框可用');await input('prompt',text);await until(()=>js(`!document.getElementById('send').disabled&&!document.getElementById('send').hidden`),'发送按钮可用');await click('send');};
+ const attachPhotos=async count=>{
+  await until(()=>js(`!$('attach-photo').disabled`),'图片按钮可用');
+  await js(`(async()=>{const jpeg=await fetch('/avatars/pi.jpg').then(r=>r.blob()), transfer=new DataTransfer();for(let i=0;i<${count};i++)transfer.items.add(new File([jpeg,new Uint8Array(38000)],'demo-'+i+'.jpg',{type:'image/jpeg'}));const input=$('photo-input');input.files=transfer.files;input.dispatchEvent(new Event('change'));})()`);
+  await until(()=>js(`document.querySelectorAll('#photo-draft .photo-thumb').length===${count}`),'图片预览出现');
+ };
  const row=id=>`[data-id="${id}"]`;
  const rowClick=id=>js(`document.querySelector(${JSON.stringify(row(id))}).click()`);
  async function gesture(selector, swipe=false){
@@ -201,6 +208,8 @@ try {
   await until(()=>js(`document.getElementById('model-picker').matches(':popover-open')`),'模型列表打开');
   assert.equal(await js(`[...document.querySelectorAll('.model-option')].map(b=>b.textContent.trim()+'|'+b.getAttribute('aria-pressed')).join(',')`),'Fixture Model A|true,Fixture Model B|false');
   assert.ok(await js(`(()=>{const p=document.getElementById('model-picker').getBoundingClientRect(),c=document.getElementById('composer').getBoundingClientRect();return p.bottom<=c.top+1&&p.left>=0&&p.right<=innerWidth&&p.top>=0})()`),'模型列表位于输入区上方');
+  const modelSize=await js(`{const models=[...state.models,...Array.from({length:18},(_,i)=>({id:'extra-'+i,provider:'fixture',name:'Extra '+i}))];renderModelPicker({...state,models});const p=$('model-picker'),l=$('model-options');const dimensions=[p.offsetWidth,p.offsetHeight,l.scrollHeight>l.clientHeight,p.scrollHeight===p.clientHeight];l.scrollTop=150;dimensions.push(l.scrollTop>0);renderModelPicker(state);dimensions;}`);
+  assert.ok(modelSize[0]<=280&&modelSize[1]<=252&&modelSize.slice(2).every(Boolean),'模型菜单限高，只有列表滚动');
   await js(`document.querySelectorAll('.model-option')[1].click()`);
   await until(()=>js(`document.getElementById('current-model').textContent==='fixture-model-b'`),'模型切换生效');
   assert.equal(await js(`document.getElementById('switch-model').getAttribute('aria-label')`),'切换模型，当前模型 fixture-model-b，思考档位 medium');
@@ -236,10 +245,11 @@ try {
   assert.ok(await js(`document.querySelector('.statusbar').getBoundingClientRect().bottom<=document.getElementById('compose').getBoundingClientRect().top`));
   const reply='#thread .reply-turn:last-child';
   assert.ok(await js(`!!document.querySelector('${reply} .markdown table th')&&!!document.querySelector('${reply} .markdown li code')`),'最终回复保留表格、列表和行内代码');
+  assert.equal(await js(`document.querySelector('${reply} .markdown strong').textContent`),'基础格式已渲染。','中文标点紧接后文时仍只加粗标记内的文字');
   await until(()=>js(`document.getElementById('status').textContent==='已同步'`),'图片及回复已同步');
   await js(`{const turn=document.querySelector('${reply}');for(const el of turn.querySelectorAll('details[open]'))el.open=false;turn.querySelector('.activity-scroll').scrollTop=0;turn.scrollIntoView({block:'start'});}`);
   await shot('pis-lan-markdown.png');
-  const imageLink=await until(()=>js(`{const img=document.querySelector('${reply} .tool-image img');img?.naturalWidth>0&&img.parentElement.href}`),'读取的电脑图片在手机上可见');
+  const imageLink=await until(()=>js(`{const img=document.querySelector('${reply} .tool-image img');img?.naturalWidth>0&&img.src}`),'读取的电脑图片在手机上可见');
   const imagePath=new URL(imageLink).pathname;
   assert.match(imagePath,/^\/api\/windows\/\d+\/image\//);
   assert.deepEqual(await js(`fetch(${JSON.stringify(imagePath)}).then(r=>[r.status,r.headers.get('content-type')])`),[200,'image/jpeg']);
@@ -247,12 +257,58 @@ try {
   assert.equal(await js(`fetch(${JSON.stringify(imagePath.replace(/[^/]+$/,'missing'))}).then(r=>r.status)`),404,'图片接口不能用来访问其他文件');
   await js(`document.querySelector('${reply} .tool-image').scrollIntoView({block:'center'})`);
   await shot('pis-lan-image.png');
+  await js(`document.querySelector('${reply} .photo-thumb').click()`);
+  assert.equal(await js(`$('photo-viewer').open&&$('photo-large').src.endsWith(${JSON.stringify(imagePath)})`),true);
+  assert.equal(await js(`getComputedStyle($('photo-viewer'),'::backdrop').backdropFilter`),'blur(12px)');
+  assert.ok(await js(`(() => {const a=$('photo-prev').getBoundingClientRect(), b=$('photo-next').getBoundingClientRect();return a.left<12 && b.right>innerWidth-12 && Math.abs(a.top+a.height/2-innerHeight/2)<1 && a.top===b.top && $('photo-viewer').querySelectorAll('button').length===2;})()`),'大图仅有两个靠边且垂直居中的箭头');
+  await call('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:12,y:120}]});
+  await call('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+  await until(()=>js(`!$('photo-viewer').open`),'点背景关闭大图');
+  const kittyPath='/var/folders/vm/example/T/kitty-dropped-files-23B9-9FA1/验收 截屏.jpg';
+  const safePath=await js(`{const tool=document.querySelector('${reply} .tool-body');[tool.textContent,message(${JSON.stringify(kittyPath)},'').textContent,message(${JSON.stringify(kittyPath)},'','',true).textContent,message('/repo/src/web/lan.html','').textContent];}`);
+  assert.ok(safePath[0].includes('验收 截屏.jpg')&&!safePath[0].includes('kitty-dropped-files'));
+  assert.deepEqual(safePath.slice(1),['验收 截屏.jpg','','/repo/src/web/lan.html']);
+  await send('interrupt-this-round');
+  await until(()=>js(`!!document.querySelector('#thread .reply-turn:last-child .tool-state.running')`),'Pi 忙时可追加');
+  await attachPhotos(3);
+  await js(`document.querySelector('#photo-draft .photo-remove').click()`);
+  assert.equal(await js(`document.querySelectorAll('#photo-draft .photo-thumb').length`),2);
+  await send('');
+  await until(()=>js(`$('queue-status').textContent.includes('已排队')`),'Pi 已接受纯图片后续消息');
+  assert.equal(await js(`!!document.querySelector('#thread .user-content .photo-thumb')`),false,'没有提前发送给 Pi');
+  await send('next-in-queue');
+  await until(async()=>((await thread())||'').includes('Pi fixture reply: next-in-queue'),'两条追加消息依次完成',240);
+  assert.match(await thread(),/Pi fixture reply: images-only[\s\S]*Pi fixture reply: next-in-queue/);
+  await until(()=>js(`document.querySelector('#thread .user-content .photo-stack .photo-front')?.naturalWidth`),'已发送两张图片堆叠显示');
+  assert.equal(await js(`!!document.querySelector('#thread .user-content .photo-stack').closest('.user-content').querySelector('.message')`),false,'纯图消息不会出现 Pi 的缩放说明或空气泡');
+  assert.ok(await js(`['.photo-stack','.photo-stack .photo-front'].every(s=>getComputedStyle(document.querySelector(s)).borderTopWidth==='0px')`),'堆叠图没有包边');
+  const gallery=await js(`fetch('/api/windows/'+active.bridge+'/images/'+encodeURIComponent(state.session)).then(r=>r.json())`);
+  assert.equal(gallery.length,3,'相册跨消息包含三张图片');
+  assert.equal(await js(`document.querySelector('#thread .user-content .photo-group').hidden`),true);
+  await js(`document.querySelector('#thread .user-content .photo-stack').scrollIntoView({block:'center'})`);
+  await shot('pis-lan-photo-stack.png');
+  await js(`document.querySelector('#thread .user-content .photo-toggle').click()`);
+  assert.equal(await js(`document.querySelector('#thread .user-content .photo-group').hidden`),false);
+  await js(`document.querySelector('#thread .user-content .photo-group .photo-thumb').click()`);
+  await until(()=>js(`$('photo-counter').textContent==='2 / 3'`),'以被选中的图片打开全会话相册');
+  await click('photo-next');
+  assert.equal(await js(`$('photo-counter').textContent`),'3 / 3');
+  await click('photo-prev');
+  assert.equal(await js(`$('photo-counter').textContent`),'2 / 3');
+  await drag(270,420,-130,0);
+  assert.equal(await js(`$('photo-counter').textContent`),'3 / 3');
+  await drag(120,420,140,0);await drag(120,420,140,0);
+  assert.equal(await js(`$('photo-counter').textContent`),'1 / 3','跨消息向前滑到 Pi 回复的图片');
+  assert.ok(await js(`$('photo-large').src.endsWith(${JSON.stringify(imagePath)})`));
+  await shot('pis-lan-photo-viewer.png');
+  await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+  await until(()=>js(`!$('photo-viewer').open && document.activeElement.matches('#thread .user-content .photo-thumb')`),'Esc 关闭并恢复缩略图焦点');
   await send('abort-web-round');
-  await until(()=>js(`!document.getElementById('stop').hidden&&!!document.querySelector('#thread .reply-turn:last-child .tool-state.running')`),'执行中可从网页停止');
+  await until(()=>js(`!!document.querySelector('#thread .reply-turn:last-child .tool-state.running')`),'执行中仍可用停止 API');
   const windowId=await js('active.bridge');
   const snapshot=await js(`fetch('/api/windows/${windowId}').then(r=>r.json())`);
   assert.equal(await post(`/api/windows/${windowId}/abort`,{session:snapshot.session,round:snapshot.round-1}),409,'过时的停止请求不能中断新一轮');
-  await click('stop');
+  assert.equal(await post(`/api/windows/${windowId}/abort`,{session:snapshot.session,round:snapshot.round}),204);
   await until(async()=>((await thread())||'').includes('已停止回复'),'停止后保留对话与工具');
   assert.ok((await listing()).live.some(r=>r.id===original.id),'停止不会关窗口');
  }
@@ -314,6 +370,7 @@ try {
   await until(()=>js(`document.getElementById('title-edit').textContent==='待归档窗口'&&!document.getElementById('session-sheet').open`),'运行中改名成功');
   const created=(await listing()).live.find(r=>r.title==='待归档窗口');
   assert.ok(created);
+  await attachPhotos(1);
   await send('keep-this-reply');
   await until(async()=>(await thread())?.includes('Pi fixture reply: keep-this-reply'),'新会话已保存一轮');
   await until(()=>js(`document.getElementById('status').textContent==='已同步'`),'首轮结束');
@@ -338,7 +395,8 @@ try {
   assert.ok((await thread()).includes('interrupt-this-round'));
   assert.ok(await js(`!!document.querySelector('#thread .markdown table')`),'历史回复也渲染 Markdown');
   await js(`document.querySelector('#thread .tool-image').scrollIntoView({block:'center'})`);
-  await until(()=>js(`{const img=document.querySelector('#thread .tool-image img');img.naturalWidth>0&&img.getAttribute('src').startsWith('/api/history/')}`),'归档会话也能打开图片');
+  await until(()=>js(`{const imgs=[...document.querySelectorAll('#thread .tool-image img')];imgs.length===2&&imgs.every(img=>img.naturalWidth>0&&img.getAttribute('src').startsWith('/api/history/'));}`),'归档会话也能打开上传及工具返回的图片');
+  assert.equal(await js(`fetch('/api/history/'+active.id+'/images').then(r=>r.json()).then(ids=>ids.length)`),2);
   await back();
   await gesture(row(archived.id),true);
   assert.ok(await revealed(archived.id));

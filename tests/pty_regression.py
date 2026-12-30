@@ -60,7 +60,8 @@ for path do mv "$path" "$PIS_TEST_ROOT/trashed.jsonl" || exit 1; done
         trash.chmod(0o755)
         self.env = {k: v for k, v in os.environ.items() if k not in ('TMUX', 'TMUX_PANE') and (not k.startswith('PIS_') or k == 'PIS_SCREENSHOTS')}
         self.env.update(TERM='xterm-256color', TMUX_TMPDIR=directory, PIS_TEST_ROOT=directory,
-                        PATH=f'{self.root}/bin:{os.environ["PATH"]}')
+                        XDG_STATE_HOME=str(self.root / 'state'), PATH=f'{self.root}/bin:{os.environ["PATH"]}')
+        self.web_ca = self.root / 'state/pis/web/pis-local-ca.cer'
         self.clients = []
         self.output = {}
 
@@ -228,12 +229,20 @@ class Regression(unittest.TestCase):
             rig.send('C-k')
             url, code, left, right = rig.pairing()
             self.assertNotEqual(url, 'https://127.0.0.1:8765')
-            result = subprocess.run(['node', str(fixtures / 'web-roundtrip.mjs'), url, chrome, code, left + right],
+            result = subprocess.run(['node', str(fixtures / 'web-roundtrip.mjs'), url, chrome, code,
+                                     left + right, str(rig.web_ca)],
                                     env=rig.env, capture_output=True, text=True, timeout=65)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             records = [json.loads(line).get('message', {}) for line in path.read_text().splitlines()]
-            self.assertEqual([m.get('content') for m in records if m.get('role') == 'user'],
-                             ['bridge-roundtrip', 'from-terminal', 'from-chrome', 'abort-web-round'])
+            prompts = [m.get('content') for m in records if m.get('role') == 'user']
+            self.assertEqual([p if isinstance(p, str) else None for p in prompts],
+                             ['bridge-roundtrip', 'from-terminal', 'from-chrome', 'interrupt-this-round',
+                              None, 'next-in-queue', 'abort-web-round'])
+            self.assertEqual([p['mimeType'] for p in prompts[4] if p['type'] == 'image'],
+                             ['image/jpeg', 'image/jpeg'])
+            notes = [p['text'] for p in prompts[4] if p['type'] == 'text']
+            self.assertEqual(len(notes), 2)
+            self.assertTrue(all(note.startswith('[Image: original ') for note in notes))
             self.assertIn('Pi fixture reply: from-chrome', rig.tmux('capture-pane', '-p', '-t', window))
             self.assertEqual(rig.tmux('list-windows', '-t', 'pis', '-F', '#{@pis-managed}').splitlines().count('1'), 2)
             launches = (rig.root / 'web-launches').read_text().splitlines()
@@ -245,6 +254,39 @@ class Regression(unittest.TestCase):
             rig.send('s')
             rig.see('Web service stopped')
             self.assertIn('Pi fixture reply: from-chrome', rig.tmux('capture-pane', '-p', '-t', window))
+
+    def test_web_keeps_the_trusted_root_across_manager_restart(self):
+        def peer(url, context, hostname=None):
+            address = urlsplit(url)
+            with socket.create_connection((address.hostname, address.port), timeout=3) as connection:
+                with context.wrap_socket(connection, server_hostname=hostname or address.hostname) as tls:
+                    return tls.getpeercert(binary_form=True)
+
+        with Rig(self.directory.name) as rig:
+            rig.session('tls restart check')
+            rig.env.update(PIS_WEB_BIND='127.0.0.1', PIS_WEB_PORT='0')
+            rig.start()
+            rig.see('tls restart check')
+            rig.send('C-k')
+            url, _, left, right = rig.pairing()
+            ca = rig.web_ca.read_bytes()
+            self.assertEqual(left + right, hashlib.sha256(ca).hexdigest())
+            self.assertEqual(rig.web_ca.parent.stat().st_mode & 0o077, 0)
+            self.assertEqual(rig.web_ca.with_name('authority.pem').stat().st_mode & 0o077, 0)
+            context = ssl.create_default_context(cadata=ssl.DER_cert_to_PEM_cert(ca))
+            first = peer(url, context)
+            with self.assertRaises(ssl.SSLCertVerificationError):
+                peer(url, context, '127.0.0.2')
+            with self.assertRaises(ssl.SSLCertVerificationError):
+                peer(url, ssl.create_default_context())
+
+            rig.tmux('respawn-pane', '-k', '-t', 'pis:sessions')
+            rig.see('tls restart check')
+            rig.send('C-k')
+            url, _, left, right = rig.pairing()
+            self.assertEqual(left + right, hashlib.sha256(ca).hexdigest())
+            self.assertEqual(rig.web_ca.read_bytes(), ca)
+            self.assertNotEqual(peer(url, context), first)
 
     def test_web_delete_cannot_race_terminal_resume(self):
         with Rig(self.directory.name) as rig:

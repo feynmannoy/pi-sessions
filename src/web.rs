@@ -1,6 +1,7 @@
 //! Shared transport for the loopback harness and the opt-in LAN workbench.
 mod lan;
 mod markdown;
+mod tls;
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path as RoutePath, State},
@@ -9,6 +10,7 @@ use axum::{
     response::{Html, IntoResponse, Response},
     routing::{get, post},
 };
+use base64::{Engine, engine::general_purpose::STANDARD};
 pub(crate) use lan::{LanBridge, PairingInfo};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -132,7 +134,7 @@ async fn guard(State(security): State<Security>, req: BrowserRequest, next: Next
     response.headers_mut().extend([
         (header::CACHE_CONTROL, "no-store".parse().unwrap()),
         (header::REFERRER_POLICY, "no-referrer".parse().unwrap()),
-        (header::CONTENT_SECURITY_POLICY, "default-src 'none'; script-src 'self'; connect-src 'self'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'".parse().unwrap()),
+        (header::CONTENT_SECURITY_POLICY, "default-src 'none'; script-src 'self'; connect-src 'self'; img-src 'self' blob:; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'".parse().unwrap()),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap()),
     ]);
     response
@@ -148,26 +150,99 @@ struct Item {
     html: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     image: Option<Image>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    attachments: Vec<Attachment>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Attachment {
+    id: String,
+    #[serde(flatten)]
+    image: Image,
 }
 
 impl Item {
     fn render_markdown(&mut self) {
+        if self.kind == "user" && !self.attachments.is_empty() {
+            // Clean only the web projection, not the prompt or the stored session.
+            self.text = self
+                .text
+                .split('\n')
+                .filter(|line| !is_attachment_note(line.trim()))
+                .collect::<Vec<_>>()
+                .join("\n");
+        }
         if matches!(self.kind.as_str(), "assistant" | "user" | "progress") {
             self.html = markdown::render(&self.text);
         }
     }
 }
 
+fn is_attachment_note(line: &str) -> bool {
+    if line.starts_with("[Image: original ")
+        && line.contains(", displayed at ")
+        && line.contains(". Multiply coordinates by ")
+        && line.ends_with(" to map to original image.]")
+    {
+        return true;
+    }
+    let path = line.strip_prefix("/private").unwrap_or(line);
+    let Some(path) = path.strip_prefix("/var/folders/") else {
+        return false;
+    };
+    let mut parts = path.split('/');
+    let (Some(pool), Some(cache), Some("T"), Some(dir), Some(file), None) = (
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+    ) else {
+        return false;
+    };
+    !pool.is_empty()
+        && !cache.is_empty()
+        && dir.strip_prefix("kitty-dropped-files-").is_some_and(|id| {
+            !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+        && file.rsplit_once('.').is_some_and(|(_, ext)| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "png"
+                    | "jpg"
+                    | "jpeg"
+                    | "gif"
+                    | "webp"
+                    | "heic"
+                    | "heif"
+                    | "avif"
+                    | "bmp"
+                    | "tiff"
+                    | "tif"
+            )
+        })
+}
+
 fn find_image<'a>(items: &'a [Item], id: &str) -> Option<&'a Image> {
     items.iter().rev().find_map(|item| {
-        let tool = item.tool.as_ref()?;
-        (tool.id == id && tool.name == "read")
-            .then_some(item.image.as_ref())
-            .flatten()
+        item.attachments
+            .iter()
+            .find(|entry| entry.id == id)
+            .map(|entry| &entry.image)
+            .or_else(|| {
+                item.tool
+                    .as_ref()
+                    .filter(|tool| tool.id == id && tool.name == "read")
+                    .and(item.image.as_ref())
+            })
     })
 }
 
-const MAX_IMAGE_BASE64: usize = (2 * 1024 * 1024_usize).div_ceil(3) * 4;
+const MAX_IMAGE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_IMAGE_BASE64: usize = MAX_IMAGE_BYTES.div_ceil(3) * 4;
+const MAX_ATTACHMENTS: usize = 4;
+const PROMPT_BODY_LIMIT: usize = MAX_ATTACHMENTS * MAX_IMAGE_BASE64 + 64 * 1024;
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Image {
@@ -178,12 +253,32 @@ struct Image {
 }
 
 impl Image {
-    fn supported(&self) -> bool {
+    fn supports_mime(mime: &str) -> bool {
         matches!(
-            self.mime_type.as_str(),
+            mime,
             "image/png" | "image/jpeg" | "image/gif" | "image/webp"
-        ) && !self.data.is_empty()
+        )
+    }
+
+    fn supported(&self) -> bool {
+        Self::supports_mime(&self.mime_type)
+            && !self.data.is_empty()
             && self.data.len() <= MAX_IMAGE_BASE64
+    }
+
+    fn decoded(&self) -> Option<Vec<u8>> {
+        if !self.supported() {
+            return None;
+        }
+        let bytes = STANDARD.decode(self.data.as_bytes()).ok()?;
+        let valid = match self.mime_type.as_str() {
+            "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+            "image/jpeg" => bytes.starts_with(b"\xff\xd8\xff"),
+            "image/gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
+            "image/webp" => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"),
+            _ => false,
+        };
+        (valid && bytes.len() <= MAX_IMAGE_BYTES).then_some(bytes)
     }
 }
 
@@ -254,6 +349,8 @@ struct Snapshot {
     thinking_level: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     branch: Option<String>,
+    #[serde(default)]
+    accepts_images: bool,
 }
 
 #[derive(Default)]
@@ -267,6 +364,8 @@ struct Hub {
 enum Operation {
     Prompt {
         text: String,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        images: Vec<Upload>,
         #[serde(skip_serializing_if = "Option::is_none")]
         file: Option<PathBuf>,
     },
@@ -285,20 +384,30 @@ enum Operation {
 struct Command {
     session: String,
     operation: Operation,
-    result: oneshot::Sender<Result<(), String>>,
+    result: oneshot::Sender<Result<bool, String>>,
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum FromPi {
-    State { snapshot: Snapshot },
-    Ack { request: u64, error: Option<String> },
+    State {
+        snapshot: Snapshot,
+    },
+    Ack {
+        request: u64,
+        error: Option<String>,
+        #[serde(default)]
+        queued: bool,
+    },
 }
 
 fn router(hub: Arc<Hub>, security: Security, lan: Option<Router>) -> Router {
     let app = Router::new()
         .route("/api/windows/{window}", get(window))
-        .route("/api/windows/{window}/prompt", post(prompt))
+        .route(
+            "/api/windows/{window}/prompt",
+            post(prompt).layer(DefaultBodyLimit::max(PROMPT_BODY_LIMIT)),
+        )
         .route("/api/windows/{window}/abort", post(abort))
         .route("/api/windows", get(windows))
         .with_state(hub);
@@ -375,7 +484,7 @@ async fn relay(hub: &Hub, window: u64, stream: UnixStream) -> io::Result<()> {
     let (read, mut write) = stream.into_split();
     let mut lines = BufReader::new(read).lines();
     let (send, mut receive) = mpsc::channel::<Command>(4);
-    let mut pending = None::<(u64, oneshot::Sender<Result<(), String>>)>;
+    let mut pending = None::<(u64, oneshot::Sender<Result<bool, String>>)>;
     let mut sequence = 0;
     loop {
         tokio::select! {
@@ -392,6 +501,14 @@ async fn relay(hub: &Hub, window: u64, stream: UnixStream) -> io::Result<()> {
                         let previous = windows.get(&window).map(|(old,_)| old)
                             .filter(|old| old.session == snapshot.session);
                         for item in &mut snapshot.items {
+                            item.attachments.retain_mut(|entry| {
+                                if entry.image.data.is_empty()
+                                    && let Some(old) = previous.and_then(|old| find_image(&old.items, &entry.id))
+                                    && entry.image.mime_type == old.mime_type {
+                                    entry.image.data = old.data.clone();
+                                }
+                                entry.image.supported()
+                            });
                             let Some(tool) = item.tool.as_ref().filter(|t| t.name == "read") else {
                                 item.image = None;
                                 continue;
@@ -407,10 +524,10 @@ async fn relay(hub: &Hub, window: u64, stream: UnixStream) -> io::Result<()> {
                         }
                         windows.insert(window,(snapshot,send.clone()));
                     }
-                    FromPi::Ack { request, error } => {
+                    FromPi::Ack { request, error, queued } => {
                         if pending.as_ref().is_some_and(|(id, _)| *id == request)
                             && let Some((_, result)) = pending.take() {
-                            let _ = result.send(error.map_or(Ok(()), Err));
+                            let _ = result.send(error.map_or(Ok(queued), Err));
                         }
                     }
                 }
@@ -462,7 +579,58 @@ async fn window(
 #[derive(Deserialize)]
 struct Input {
     session: String,
+    #[serde(flatten)]
+    prompt: PromptInput,
+}
+
+#[derive(Deserialize)]
+struct PromptInput {
     text: String,
+    #[serde(default)]
+    images: Vec<Upload>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Upload {
+    #[serde(rename = "mimeType")]
+    mime_type: String,
+    data: Arc<str>,
+}
+
+impl PromptInput {
+    fn operation(self, file: Option<PathBuf>) -> Operation {
+        Operation::Prompt {
+            text: self.text,
+            images: self.images,
+            file,
+        }
+    }
+
+    fn validate(mut self) -> Result<Self, Rejected> {
+        self.text = self.text.trim().into();
+        if self.text.len() > 8 * 1024 || (self.text.is_empty() && self.images.is_empty()) {
+            return Err(reject(
+                StatusCode::BAD_REQUEST,
+                "请输入不超过 8 KiB 的消息，或添加图片。",
+            ));
+        }
+        if self.images.len() > MAX_ATTACHMENTS
+            || self.images.iter().any(|upload| {
+                Image {
+                    mime_type: upload.mime_type.clone(),
+                    data: upload.data.clone(),
+                }
+                .decoded()
+                .is_none()
+            })
+        {
+            return Err(reject(
+                StatusCode::BAD_REQUEST,
+                "最多可发 4 张图片，每张不超过 2 MiB（JPEG、PNG、GIF 或 WebP）。",
+            ));
+        }
+        Ok(self)
+    }
 }
 
 type Rejected = (StatusCode, String);
@@ -471,33 +639,23 @@ fn reject(status: StatusCode, text: impl Into<String>) -> Rejected {
     (status, text.into())
 }
 
-fn prompt_text(text: &str) -> Result<String, Rejected> {
-    let text = text.trim();
-    if text.is_empty() || text.len() > 8 * 1024 {
-        return Err(reject(
-            StatusCode::BAD_REQUEST,
-            "请输入不超过 8 KiB 的消息。",
-        ));
-    }
-    Ok(text.into())
-}
-
 async fn prompt(
     State(hub): State<Arc<Hub>>,
     RoutePath(window): RoutePath<u64>,
     Json(input): Json<Input>,
 ) -> Result<StatusCode, Rejected> {
-    perform(
+    let queued = perform(
         &hub,
         window,
         input.session,
-        Operation::Prompt {
-            text: prompt_text(&input.text)?,
-            file: None,
-        },
+        input.prompt.validate()?.operation(None),
     )
     .await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(if queued {
+        StatusCode::ACCEPTED
+    } else {
+        StatusCode::NO_CONTENT
+    })
 }
 
 #[derive(Deserialize)]
@@ -526,7 +684,7 @@ async fn perform(
     window: u64,
     session: String,
     operation: Operation,
-) -> Result<(), Rejected> {
+) -> Result<bool, Rejected> {
     let send = {
         let windows = hub.windows.lock().unwrap();
         let (snapshot, send) = windows
@@ -536,6 +694,14 @@ async fn perform(
             return Err(reject(
                 StatusCode::CONFLICT,
                 "终端已切换会话，请刷新后重试。",
+            ));
+        }
+        if matches!(&operation, Operation::Prompt { images, .. } if !images.is_empty())
+            && !snapshot.accepts_images
+        {
+            return Err(reject(
+                StatusCode::CONFLICT,
+                "此窗口需要用新版 pis 重新打开，才能发送图片。",
             ));
         }
         send.clone()
@@ -548,7 +714,7 @@ async fn perform(
     })
     .map_err(|_| reject(StatusCode::SERVICE_UNAVAILABLE, "窗口当前无法接收操作。"))?;
     match tokio::time::timeout(Duration::from_secs(4), delivered).await {
-        Ok(Ok(Ok(()))) => Ok(()),
+        Ok(Ok(Ok(queued))) => Ok(queued),
         Ok(Ok(Err(error))) => Err(reject(StatusCode::CONFLICT, error)),
         _ => Err(reject(
             StatusCode::GATEWAY_TIMEOUT,

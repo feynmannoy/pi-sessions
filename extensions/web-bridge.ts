@@ -6,7 +6,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 
 type Tool = { id: string; name: string; args: string; progress: string; state: "queued" | "running" | "done" | "failed" | "unfinished" };
 type Image = { mimeType: string; data: string };
-type Item = { kind: "user" | "assistant" | "progress" | "stopped" | "tool"; text: string; tool?: Tool; image?: Image };
+type Item = { kind: "user" | "assistant" | "progress" | "stopped" | "tool"; text: string; tool?: Tool; image?: Image; attachments?: (Image & { id: string })[] };
 type Usage = { total: number; cache: number };
 type ModelInfo = { provider: string; id: string; name: string };
 type ToolModel = { provider: string; id: string; name?: string };
@@ -79,12 +79,15 @@ function visibleText(content: unknown, max: number, commentary?: boolean): strin
 	return clip(text,max);
 }
 
-function readImage(content: unknown): Image | undefined {
-	if (!Array.isArray(content)) return;
-	const image = content.find(block => block?.type === "image" &&
-		["image/png", "image/jpeg", "image/gif", "image/webp"].includes(block.mimeType) &&
-		typeof block.data === "string" && block.data.length > 0 && block.data.length <= Math.ceil(2 * 1024 * 1024 / 3) * 4);
-	if (image) return {mimeType:image.mimeType,data:image.data};
+function validImage(value: unknown): value is Image {
+	const image = value as Image | undefined;
+	return !!image && ["image/png", "image/jpeg", "image/gif", "image/webp"].includes(image.mimeType) &&
+		typeof image.data === "string" && image.data.length > 0 && image.data.length <= Math.ceil(2 * 1024 * 1024 / 3) * 4;
+}
+
+function readImages(content: unknown): Image[] {
+	return Array.isArray(content) ? content.filter(block => block?.type === "image" && validImage(block))
+		.slice(0,4).map(({mimeType,data}) => ({mimeType,data})) : [];
 }
 
 function argsText(name: string, args: unknown): string {
@@ -110,7 +113,7 @@ export default function (pi: ExtensionAPI) {
 	if (!path) return;
 	let ctx: ExtensionContext | undefined;
 	let items: Item[] = [], partial = "", partialProgress = "", phase = "idle", busyUntil = 0;
-	let round = 0, stopping = false, thinkingAt = 0, usage: Usage = {total:0,cache:0};
+	let userOrdinal = 0, round = 0, stopping = false, thinkingAt = 0, usage: Usage = {total:0,cache:0};
 	let timer: ReturnType<typeof setTimeout> | undefined, retry: ReturnType<typeof setTimeout> | undefined;
 	let sessionId: string | undefined;
 	const append = (item: Item) => { items.push(item); if (items.length > limit) items.shift(); };
@@ -129,7 +132,9 @@ export default function (pi: ExtensionAPI) {
 				if (progress) append({kind:"progress",text:progress});
 			}
 			const text = visibleText(message.content,4000,message.role === "assistant" ? false : undefined);
-			if (text) append({kind:message.role,text});
+			if (message.role === "user") userOrdinal++;
+			const attachments = message.role === "user" ? readImages(message.content).map((image,index) => ({...image,id:`upload-${userOrdinal}-${index}`})) : [];
+			if (text || attachments.length) append({kind:message.role,text,attachments:attachments.length ? attachments : undefined});
 			if (message.role === "assistant" && Array.isArray(message.content)) {
 				for (const block of message.content) {
 					if (block?.type === "toolCall" && typeof block.id === "string") ensureTool(block.id,block.name,block.arguments);
@@ -139,7 +144,7 @@ export default function (pi: ExtensionAPI) {
 			const item = toolItem(message.toolCallId);
 			if (!item?.tool) return;
 			item.text = visibleText(message.content,3000);
-			if (item.tool.name === "read") item.image = readImage(message.content);
+			if (item.tool.name === "read") item.image = readImages(message.content)[0];
 			item.tool.state = message.isError || item.tool.state === "failed" ? "failed" : "done";
 		}
 	}
@@ -165,19 +170,29 @@ export default function (pi: ExtensionAPI) {
 		const contextTokens = typeof contextUsage?.tokens === "number" ? contextUsage.tokens : undefined;
 		const contextWindow = typeof contextUsage?.contextWindow === "number" && contextUsage.contextWindow > 0 ? contextUsage.contextWindow : undefined;
 		// Keep only recent attachments in live state, and send each binary once per connection.
-		let imageCount = 0;
-		for (let i = items.length - 1; i >= 0; i--) if (items[i].image && ++imageCount > 4) delete items[i].image;
-		const snapshotItems = items.map(item => {
-			if (!item.image) return item;
-			const id = item.tool!.id;
-			if (sentImages.get(id) === item.image.data) return {...item,image:{mimeType:item.image.mimeType}};
-			sentImages.set(id,item.image.data);
-			return item;
-		});
-		for (const id of sentImages.keys()) if (!toolItem(id)?.image) sentImages.delete(id);
+		let imageCount = 0, attachmentsLeft = 16;
+		for (let i = items.length - 1; i >= 0; i--) {
+			if (items[i].image && ++imageCount > 4) delete items[i].image;
+			if (items[i].attachments) {
+				items[i].attachments = items[i].attachments!.slice(0,attachmentsLeft);
+				attachmentsLeft -= items[i].attachments!.length;
+			}
+		}
+		const activeImages = new Set<string>();
+		const imageFrame = <T extends Image>(id: string, image: T) => {
+			activeImages.add(id);
+			if (sentImages.get(id) === image.data) return {...image,data:undefined};
+			sentImages.set(id,image.data);
+			return image;
+		};
+		const snapshotItems = items.map(item => ({...item,
+			image: item.image && imageFrame(item.tool!.id,item.image),
+			attachments: item.attachments?.map(image => imageFrame(image.id,image)),
+		}));
+		for (const id of sentImages.keys()) if (!activeImages.has(id)) sentImages.delete(id);
 		write({type:"state",snapshot:{session:ctx.sessionManager.getSessionId(),title:pi.getSessionName() ?? "未命名会话",
 			window:process.env.PIS_WEB_WINDOW,file:ctx.sessionManager.getSessionFile(),updated,directory:ctx.cwd,items:snapshotItems,status:running.length ? `tool:${running.join("、")}` : phase,partial,
-			round,partialProgress,thinkingSeconds:phase === "thinking" && thinkingAt ? Math.floor((Date.now()-thinkingAt)/1000) : undefined,
+			acceptsImages:true,round,partialProgress,thinkingSeconds:phase === "thinking" && thinkingAt ? Math.floor((Date.now()-thinkingAt)/1000) : undefined,
 			model:modelInfo(ctx.model as ToolModel | undefined),models:availableModels(ctx),thinkingLevel:pi.getThinkingLevel?.() ?? ctx.thinkingLevel ?? "",branch:gitBranch(ctx.cwd),
 			usage:{...(usage.total ? {total:usage.total,cache:usage.cache || undefined} : {}),context,contextTokens,contextWindow}}});
 	}
@@ -187,7 +202,9 @@ export default function (pi: ExtensionAPI) {
 		const branch = next.sessionManager.getBranch();
 		const lastUser = branch.findLastIndex(entry => entry.type === "message" && entry.message.role === "user");
 		if (lastUser >= 0) for (const entry of branch.slice(lastUser + 1)) if (entry.type === "message") addUsage(usage,entry.message);
-		for (const entry of branch.slice(-limit * 3)) if (entry.type === "message") record(entry.message);
+		const start = Math.max(0,branch.length - limit * 3);
+		userOrdinal = branch.slice(0,start).filter(entry => entry.type === "message" && entry.message.role === "user").length;
+		for (const entry of branch.slice(start)) if (entry.type === "message") record(entry.message);
 		settleTools();
 		publish();
 	}
@@ -210,7 +227,7 @@ export default function (pi: ExtensionAPI) {
 		let request;
 		try { request = JSON.parse(line); } catch { return; }
 		if (!Number.isSafeInteger(request?.request)) return;
-		const ack = (error?: string) => write({type:"ack",request:request.request,error});
+		const ack = (error?: string, queued = false) => write({type:"ack",request:request.request,error,queued});
 		if (!ctx || request.session !== ctx.sessionManager.getSessionId()) return ack("终端已切换会话，请重新打开。");
 		if (request.type === "rename") {
 			if (typeof request.name !== "string" || !request.name.trim() || [...request.name].length > 80 || /[\u0000-\u001f\u007f]/u.test(request.name)) return ack("会话名无效。");
@@ -244,14 +261,20 @@ export default function (pi: ExtensionAPI) {
 			try { if (!file || realpathSync(file) !== request.file) return ack("终端已切换会话，请重新打开。"); }
 			catch { return ack("原会话文件不可用。"); }
 		}
-		if (!ctx.isIdle() || phase !== "idle" || Date.now() < busyUntil) return ack("Pi 正在处理消息，请等本轮结束。");
-		if (typeof request.text !== "string" || !request.text.trim() || Buffer.byteLength(request.text) > 8192) return ack("消息无效。");
+		const images = request.images ?? [];
+		if (!Array.isArray(images) || images.length > 4 || !images.every(validImage) ||
+			typeof request.text !== "string" || Buffer.byteLength(request.text) > 8192 ||
+			(!request.text.trim() && !images.length)) return ack("消息或图片无效。");
+		const queued = !ctx.isIdle();
 		try {
-			busyUntil = Date.now() + 500;
-			pi.sendUserMessage(request.text,{expandPromptTemplates:false});
-			if (phase === "idle") phase = "working";
-			publish(); ack();
-		} catch { busyUntil = 0; ack("Pi 拒绝了这条消息。"); }
+			const content = images.length ? [
+				...(request.text ? [{type:"text" as const,text:request.text}] : []),
+				...images.map(({mimeType,data}: Image) => ({type:"image" as const,mimeType,data})),
+			] : request.text;
+			pi.sendUserMessage(content,{expandPromptTemplates:false,deliverAs:"followUp"});
+			if (!queued && phase === "idle") phase = "working";
+			publish(); ack(undefined,queued);
+		} catch { ack("Pi 拒绝了这条消息。"); }
 	}
 	connect();
 
@@ -302,7 +325,7 @@ export default function (pi: ExtensionAPI) {
 		const item = toolItem(event.toolCallId);
 		if (!item?.tool) return;
 		item.text = visibleText(event.result?.content,3000);
-		if (item.tool.name === "read") item.image = readImage(event.result?.content);
+		if (item.tool.name === "read") item.image = readImages(event.result?.content)[0];
 		item.tool.state = event.isError ? "failed" : "done"; publish();
 	});
 }
