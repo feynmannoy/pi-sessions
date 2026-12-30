@@ -172,6 +172,7 @@ class Regression(unittest.TestCase):
             fixtures = pathlib.Path(__file__).resolve().parent
             stub = rig.root / 'bin/pi'
             stub.write_bytes((fixtures / 'web-pi-fixture.mjs').read_bytes())
+            (stub.parent / 'web-choice-fixture.mjs').write_bytes((fixtures / 'web-choice-fixture.mjs').read_bytes())
             path = rig.session('bridge-roundtrip')
             proc, _ = rig.start(extra=('--web', '0'))
             self.assertIsNone(proc.poll())
@@ -200,6 +201,7 @@ class Regression(unittest.TestCase):
             rig.fake_branch()
             fixtures = pathlib.Path(__file__).resolve().parent
             (rig.root / 'bin/pi').write_bytes((fixtures / 'web-pi-fixture.mjs').read_bytes())
+            (rig.root / 'bin/web-choice-fixture.mjs').write_bytes((fixtures / 'web-choice-fixture.mjs').read_bytes())
             rig.env['PIS_WEB_BIND'] = '127.0.0.1'
             rig.env['PIS_TEST_IMAGE'] = str(fixtures.parent / 'src/web/avatars/pi.jpg')
             typed_directory = rig.root / 'typed #{session_name} 工作目录'
@@ -231,13 +233,14 @@ class Regression(unittest.TestCase):
             self.assertNotEqual(url, 'https://127.0.0.1:8765')
             result = subprocess.run(['node', str(fixtures / 'web-roundtrip.mjs'), url, chrome, code,
                                      left + right, str(rig.web_ca)],
-                                    env=rig.env, capture_output=True, text=True, timeout=65)
+                                    env=rig.env, capture_output=True, text=True, timeout=90)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             records = [json.loads(line).get('message', {}) for line in path.read_text().splitlines()]
             prompts = [m.get('content') for m in records if m.get('role') == 'user']
             self.assertEqual([p if isinstance(p, str) else None for p in prompts],
                              ['bridge-roundtrip', 'from-terminal', 'from-chrome', 'interrupt-this-round',
-                              None, 'next-in-queue', 'abort-web-round'])
+                              None, 'next-in-queue', 'abort-web-round', 'queued-after-stop',
+                              'choice-2', 'choice-3', 'choice-5', 'terminal-only'])
             self.assertEqual([p['mimeType'] for p in prompts[4] if p['type'] == 'image'],
                              ['image/jpeg', 'image/jpeg'])
             notes = [p['text'] for p in prompts[4] if p['type'] == 'text']

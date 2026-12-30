@@ -137,14 +137,70 @@ function argsText(name: string, args: unknown): string {
 	return JSON.stringify(preview);
 }
 
+type Option = { id: string; label: string; description?: string };
+type Choice = { id: string; round: number; toolCallId?: string; title: string; detail?: string; options: Option[] };
+type Outcome = { status: "selected"; optionId: string } | { status: "cancelled" | "expired" };
+const choiceChannel = "pis:choice";
+const choiceId = (id: unknown): id is string => typeof id === "string" && /^[a-zA-Z0-9_-]{1,80}$/.test(id);
+function choiceText(value: unknown, max: number): value is string {
+	return typeof value === "string" && value.length <= max && !!value.trim() && Buffer.byteLength(value) <= max &&
+		value.isWellFormed() && !/[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u.test(value);
+}
+function parseChoice(raw: any, round: number): Choice | undefined {
+	if (!raw || !choiceId(raw.id) || !choiceText(raw.title, 512) ||
+		(raw.detail !== undefined && !choiceText(raw.detail, 8192)) ||
+		(raw.toolCallId !== undefined && !choiceText(raw.toolCallId, 160)) ||
+		!Array.isArray(raw.options) || raw.options.length < 2 || raw.options.length > 20) return;
+	const options: Option[] = [], ids = new Set<string>();
+	for (const option of raw.options) {
+		if (!option || !choiceId(option.id) || ids.has(option.id) || !choiceText(option.label, 512) ||
+			(option.description !== undefined && !choiceText(option.description, 512))) return;
+		ids.add(option.id);
+		options.push({id:option.id,label:option.label,description:option.description});
+	}
+	return {id:raw.id,round,title:raw.title,detail:raw.detail,toolCallId:raw.toolCallId,options};
+}
+
 export default function (pi: ExtensionAPI) {
 	const path = process.env.PIS_WEB_SOCKET;
 	if (!path) return;
 	let ctx: ExtensionContext | undefined;
 	let items: Item[] = [], partial = "", partialProgress = "", phase = "idle", busyUntil = 0;
-	let userOrdinal = 0, round = 0, stopping = false, thinkingAt = 0, usage: Usage = {total:0,cache:0};
+	let userOrdinal = 0, round = 0, runActive = false, firstUser = false, stopping = false, thinkingAt = 0, usage: Usage = {total:0,cache:0};
 	let timer: ReturnType<typeof setTimeout> | undefined, startupProbe: ReturnType<typeof setTimeout> | undefined;
-	let sessionId: string | undefined;
+	let sessionId: string | undefined, terminalPrompts = 0;
+	let choice: Choice | undefined;
+	let receipt: { choice: Choice; outcome: Outcome; turnOffset: number } | undefined;
+	let lastWebSelection: string | undefined;
+	function settleChoice(outcome: Outcome) {
+		if (!choice) return;
+		receipt = {choice,outcome,turnOffset:0};
+		choice = undefined;
+		publish();
+	}
+	function cancelChoice() {
+		if (!choice) return;
+		const {id} = choice;
+		pi.events.emit(choiceChannel, {version:1,type:"cancel",id});
+		if (choice?.id === id) settleChoice({status:"cancelled"});
+	}
+	const unlistenChoice = pi.events?.on(choiceChannel, (event: any) => {
+		if (event?.version !== 1) return;
+		if (event.type === "open" && !choice && runActive && ctx && ctx.sessionManager.getSessionId() === sessionId && !ctx.isIdle() && !stopping) {
+			const next = parseChoice(event.choice, round);
+			if (next && next.id !== receipt?.choice.id) {
+				choice = next;
+				// In-process only: let the owner arm its timeout after a valid offer.
+				if (typeof event.activate === "function") event.activate();
+				publish();
+			}
+		}
+		if (event.type !== "settled" || !choice || event.id !== choice.id) return;
+		if (event.status === "selected" && choice.options.some(option => option.id === event.optionId)) {
+			if (event.source === "web") lastWebSelection = event.optionId;
+			settleChoice({status:"selected",optionId:event.optionId});
+		} else if (event.status === "cancelled" || event.status === "expired") settleChoice({status:event.status});
+	});
 	const append = (item: Item) => { items.push(item); if (items.length > limit) items.shift(); };
 	const toolItem = (id: string) => items.findLast(item => item.tool?.id === id);
 	function ensureTool(id: string, name: string, args: unknown): Item & {tool: Tool} {
@@ -211,7 +267,7 @@ export default function (pi: ExtensionAPI) {
 	let socket: Socket | undefined, connected = false, draining = false, closed = false, updated = 0;
 	const write = (frame: object) => { if (connected && socket && !socket.destroyed) socket.write(`${JSON.stringify(frame)}\n`); };
 	function publish() {
-		if (!ctx || !connected || !socket || draining) return;
+		if (!ctx || !connected || !socket || draining || ctx.sessionManager.getSessionId() !== sessionId) return;
 		if (socket.writableLength > 256 * 1024) {
 			draining = true;
 			socket.once("drain", () => { draining = false; publish(); });
@@ -244,14 +300,15 @@ export default function (pi: ExtensionAPI) {
 		}));
 		for (const id of sentImages.keys()) if (!activeImages.has(id)) sentImages.delete(id);
 		write({type:"state",snapshot:{session:ctx.sessionManager.getSessionId(),title:pi.getSessionName() ?? "未命名会话",
-			window:process.env.PIS_WEB_WINDOW,file:ctx.sessionManager.getSessionFile(),updated,directory:ctx.cwd,items:snapshotItems,status:running.length ? `tool:${running.join("、")}` : phase,partial,
+			window:process.env.PIS_WEB_WINDOW,file:ctx.sessionManager.getSessionFile(),updated,directory:ctx.cwd,items:snapshotItems,status:choice ? "waiting_choice" : terminalPrompts ? "waiting_terminal" : running.length ? `tool:${running.join("、")}` : phase,partial,
+			choice,choiceReceipt:receipt,canAbort:runActive && !ctx.isIdle(),stopping:stopping || undefined,
 			acceptsImages:true,round,partialProgress,thinkingSeconds:phase === "thinking" && thinkingAt ? Math.floor((Date.now()-thinkingAt)/1000) : undefined,
 			model:modelInfo(ctx.model as ToolModel | undefined),models:availableModels(ctx),thinkingLevel:pi.getThinkingLevel?.() ?? ctx.thinkingLevel ?? "",branch:gitBranch(ctx.cwd),
 			usage:{...(usage.total ? {total:usage.total,cache:usage.cache || undefined} : {}),context,contextTokens,contextWindow}}});
 	}
 	function reconcile(next: ExtensionContext) {
 		ctx = next; sessionId = next.sessionManager.getSessionId(); partial = partialProgress = ""; phase = next.isIdle() ? "idle" : "working"; busyUntil = 0;
-		items = []; sentImages.clear(); usage = {total:0,cache:0}; stopping = false; thinkingAt = 0;
+		items = []; sentImages.clear(); usage = {total:0,cache:0}; thinkingAt = 0;
 		const branch = next.sessionManager.getBranch();
 		const lastUser = branch.findLastIndex(entry => entry.type === "message" && entry.message.role === "user");
 		if (lastUser >= 0) for (const entry of branch.slice(lastUser + 1)) if (entry.type === "message") addUsage(usage,entry.message);
@@ -304,11 +361,20 @@ export default function (pi: ExtensionAPI) {
 			}, () => ack("切换模型失败。"));
 			return;
 		}
+		if (request.type === "choice") {
+			const {choiceId, optionId} = request;
+			if (!choice || request.session !== sessionId || stopping || !runActive || ctx.isIdle() || request.round !== round || choice.round !== round ||
+				choice.id !== choiceId || !choice.options.some(option => option.id === optionId)) return ack("选择已变更或结束，请查看最新状态。");
+			lastWebSelection = undefined;
+			pi.events.emit(choiceChannel, {version:1,type:"submit",id:choiceId,optionId});
+			return ack(lastWebSelection === optionId ? undefined : "审批方未接收该选项，请查看最新状态。");
+		}
 		if (request.type === "abort") {
-			if (request.round !== round || !round || ctx.isIdle()) return ack("这轮回复已结束。");
+			if (request.round !== round || request.session !== sessionId || !runActive || ctx.isIdle()) return ack("这轮回复已结束。");
 			if (!stopping) {
 				stopping = true;
 				try { ctx.abort(); } catch { stopping = false; return ack("Pi 无法停止这轮回复。"); }
+				cancelChoice(); publish();
 			}
 			return ack();
 		}
@@ -346,6 +412,7 @@ export default function (pi: ExtensionAPI) {
 	if (watcher && !socket) { startupProbe = setTimeout(connect,100); startupProbe.unref(); }
 
 	function changeSession(_event: unknown, next: ExtensionContext) {
+		cancelChoice(); receipt = undefined; terminalPrompts = 0; stopping = runActive = firstUser = false;
 		ctx = next; sessionId = next.sessionManager.getSessionId();
 		if (connected) reconcile(next);
 	}
@@ -354,14 +421,18 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_info_changed", () => publish());
 	pi.on("model_select", (_event,next) => { ctx = next; publish(); });
 	pi.on("thinking_level_select", (_event,next) => { ctx = next; publish(); });
-	pi.on("session_shutdown", () => { closed = true; watcher?.close(); clearTimeout(startupProbe); clearTimeout(timer); socket?.destroy(); });
+	pi.on("ui_prompt_start", () => { terminalPrompts++; publish(); });
+	pi.on("ui_prompt_end", () => { terminalPrompts = Math.max(0,terminalPrompts-1); publish(); });
+	pi.on("session_shutdown", () => { closed = true; cancelChoice(); unlistenChoice?.(); watcher?.close(); clearTimeout(startupProbe); clearTimeout(timer); socket?.destroy(); });
 	pi.on("agent_start", () => {
-		round++; if (!connected) return;
-		stopping = false; thinkingAt = 0; usage = {total:0,cache:0}; updated = Date.now(); phase = "working"; publish();
+		round++; runActive = firstUser = true; stopping = false; if (!connected) return;
+		thinkingAt = 0; usage = {total:0,cache:0}; updated = Date.now(); phase = "working"; publish();
 	});
 	pi.on("agent_settled", (_event,next) => {
-		if (!connected) { changeSession(_event,next); return; }
-		if (sessionId !== next.sessionManager.getSessionId()) { reconcile(next); return; }
+		runActive = firstUser = false;
+		cancelChoice();
+		if (sessionId !== next.sessionManager.getSessionId()) { changeSession(_event,next); return; }
+		if (!connected) { ctx = next; stopping = false; return; }
 		if (stopping) {
 			if (partialProgress) append({kind:"progress",text:partialProgress});
 			if (partial) append({kind:"assistant",text:partial});
@@ -384,6 +455,12 @@ export default function (pi: ExtensionAPI) {
 		schedule();
 	});
 	pi.on("message_end", ({message}) => {
+		if ((runActive || receipt) && message.role === "user") {
+			// Pi can deliver a follow-up within the same agent run.
+			if (runActive && !firstUser) { round++; cancelChoice(); }
+			firstUser = false;
+			if (receipt && ++receipt.turnOffset >= limit) receipt = undefined;
+		}
 		if (!connected) return;
 		record(message); addUsage(usage,message); updated = Date.now();
 		if (message.role === "assistant") { partial = partialProgress = ""; phase = "working"; }

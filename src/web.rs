@@ -322,6 +322,47 @@ struct ModelChoice {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct Choice {
+    id: String,
+    round: u64,
+    title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_call_id: Option<String>,
+    options: Vec<ChoiceOption>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct ChoiceOption {
+    id: String,
+    label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChoiceReceipt {
+    choice: Choice,
+    outcome: ChoiceOutcome,
+    turn_offset: usize,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(
+    tag = "status",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+enum ChoiceOutcome {
+    Selected { option_id: String },
+    Cancelled,
+    Expired,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Snapshot {
     session: String,
     #[serde(default, skip_serializing)]
@@ -357,6 +398,14 @@ struct Snapshot {
     branch: Option<String>,
     #[serde(default)]
     accepts_images: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    choice: Option<Choice>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    choice_receipt: Option<ChoiceReceipt>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    can_abort: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stopping: Option<bool>,
 }
 
 #[derive(Default)]
@@ -380,6 +429,12 @@ enum Operation {
     },
     Abort {
         round: u64,
+    },
+    #[serde(rename_all = "camelCase")]
+    Choice {
+        round: u64,
+        choice_id: String,
+        option_id: String,
     },
     SetModel {
         provider: String,
@@ -415,8 +470,16 @@ fn router(hub: Arc<Hub>, security: Security, lan: Option<Router>) -> Router {
             post(prompt).layer(DefaultBodyLimit::max(PROMPT_BODY_LIMIT)),
         )
         .route("/api/windows/{window}/abort", post(abort))
-        .route("/api/windows", get(windows))
-        .with_state(hub);
+        .route("/api/windows", get(windows));
+    let app = if lan.is_some() {
+        app.route(
+            "/api/windows/{window}/choice",
+            post(choose).layer(DefaultBodyLimit::max(2048)),
+        )
+    } else {
+        app
+    }
+    .with_state(hub);
     let app = app.merge(lan.unwrap_or_else(|| {
         Router::new()
             .route("/", get(|| async { Html(include_str!("web/index.html")) }))
@@ -685,6 +748,49 @@ async fn abort(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ChoiceInput {
+    session: String,
+    round: u64,
+    choice_id: String,
+    option_id: String,
+}
+
+async fn choose(
+    State(hub): State<Arc<Hub>>,
+    RoutePath(window): RoutePath<u64>,
+    Json(input): Json<ChoiceInput>,
+) -> Result<StatusCode, Rejected> {
+    let valid_id = |id: &str| {
+        !id.is_empty()
+            && id.len() <= 80
+            && id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+    };
+    if input.session.is_empty()
+        || input.session.len() > 256
+        || input.round == 0
+        || !valid_id(&input.choice_id)
+        || !valid_id(&input.option_id)
+    {
+        return Err(reject(StatusCode::BAD_REQUEST, "选择请求无效。"));
+    }
+    perform(
+        &hub,
+        window,
+        input.session,
+        Operation::Choice {
+            round: input.round,
+            choice_id: input.choice_id,
+            option_id: input.option_id,
+        },
+    )
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn perform(
     hub: &Hub,
     window: u64,
@@ -710,6 +816,24 @@ async fn perform(
                 "此窗口需要用新版 pis 重新打开，才能发送图片。",
             ));
         }
+        if let Operation::Choice {
+            round,
+            choice_id,
+            option_id,
+        } = &operation
+            && (snapshot.round != *round
+                || snapshot.stopping == Some(true)
+                || !snapshot.choice.as_ref().is_some_and(|choice| {
+                    choice.round == *round
+                        && choice.id == *choice_id
+                        && choice.options.iter().any(|option| option.id == *option_id)
+                }))
+        {
+            return Err(reject(
+                StatusCode::CONFLICT,
+                "选择已变更或结束，请查看最新状态。",
+            ));
+        }
         send.clone()
     };
     let (result, delivered) = oneshot::channel();
@@ -726,5 +850,67 @@ async fn perform(
             StatusCode::GATEWAY_TIMEOUT,
             "操作结果未知，请先检查会话，不要直接重试。",
         )),
+    }
+}
+
+#[cfg(test)]
+mod choice_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn choice_only_forwards_current_options_and_old_snapshots_still_decode() {
+        let hub = Arc::new(Hub::default());
+        let mut snapshot: Snapshot = serde_json::from_value(json!({
+            "session":"s", "title":"test", "directory":"/tmp", "items":[],
+            "status":"working", "partial":"", "round":2
+        }))
+        .unwrap();
+        let (send, mut receive) = mpsc::channel(1);
+        hub.windows
+            .lock()
+            .unwrap()
+            .insert(1, (snapshot.clone(), send.clone()));
+        let choose_as = |session: &str, round, option: &str| {
+            choose(
+                State(hub.clone()),
+                RoutePath(1),
+                Json(ChoiceInput {
+                    session: session.into(),
+                    round,
+                    choice_id: "ask".into(),
+                    option_id: option.into(),
+                }),
+            )
+        };
+        assert_eq!(
+            choose_as("s", 2, "yes").await.unwrap_err().0,
+            StatusCode::CONFLICT
+        );
+        snapshot.choice = Some(
+            serde_json::from_value(json!({
+                "id":"ask", "round":2, "title":"Question", "options":[
+                    {"id":"no", "label":"No"}, {"id":"yes", "label":"Yes"}
+                ]
+            }))
+            .unwrap(),
+        );
+        hub.windows.lock().unwrap().insert(1, (snapshot, send));
+        for (session, round, option) in [("old", 2, "yes"), ("s", 1, "yes"), ("s", 2, "unknown")] {
+            assert_eq!(
+                choose_as(session, round, option).await.unwrap_err().0,
+                StatusCode::CONFLICT
+            );
+        }
+        assert!(receive.try_recv().is_err());
+        let acknowledge = async {
+            let command = receive.recv().await.unwrap();
+            assert_eq!(
+                serde_json::to_value(command.operation).unwrap(),
+                json!({"type":"choice", "round":2, "choiceId":"ask", "optionId":"yes"})
+            );
+            command.result.send(Ok(false)).unwrap();
+        };
+        let (status, ()) = tokio::join!(choose_as("s", 2, "yes"), acknowledge);
+        assert_eq!(status.unwrap(), StatusCode::NO_CONTENT);
     }
 }

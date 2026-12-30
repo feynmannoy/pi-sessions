@@ -116,9 +116,15 @@ try {
   await call('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'no-preference'}]});
  }
  if(lan){
+  assert.deepEqual(await js(`[
+   document.querySelector('meta[name="theme-color"]').content,
+   getComputedStyle(document.documentElement).backgroundColor,
+   getComputedStyle(document.querySelector('.bar')).backgroundColor
+  ]`),['#ffffff','rgb(255, 255, 255)','rgb(255, 255, 255)'],'手机安全区和标题栏同色');
   await until(()=>js(`!!document.querySelector('#connect:not([hidden])')`),'未配对首页');
   assert.equal(await js(`fetch('/api/workbench').then(r=>r.status)`),401);
   assert.equal(await post('/api/sessions',{path:'/tmp'}),401,'手填路径仍需配对');
+  assert.equal(await post('/api/windows/1/choice',{session:'fake',round:1,choiceId:'fake',optionId:'no'}),401);
   await js(`document.getElementById('connect').click()`);
   await shot('pis-lan-pair.png');
   const pair=code=>js(`{document.getElementById('code').value=${JSON.stringify(code)};document.getElementById('pair-submit').click();}`);
@@ -346,14 +352,6 @@ try {
   await shot('pis-lan-photo-viewer.png');
   await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
   await until(()=>js(`!$('photo-viewer').open && document.activeElement.matches('#thread .user-content .photo-thumb')`),'Esc 关闭并恢复缩略图焦点');
-  await send('abort-web-round');
-  await until(()=>js(`!!document.querySelector('#thread .reply-turn:last-child .tool-state.running')`),'执行中仍可用停止 API');
-  const windowId=await js('active.bridge');
-  const snapshot=await js(`fetch('/api/windows/${windowId}').then(r=>r.json())`);
-  assert.equal(await post(`/api/windows/${windowId}/abort`,{session:snapshot.session,round:snapshot.round-1}),409,'过时的停止请求不能中断新一轮');
-  assert.equal(await post(`/api/windows/${windowId}/abort`,{session:snapshot.session,round:snapshot.round}),204);
-  await until(async()=>((await thread())||'').includes('已停止回复'),'停止后保留对话与工具');
-  assert.ok((await listing()).live.some(r=>r.id===original.id),'停止不会关窗口');
  }
  await shot(lan?'pis-lan-chat.png':'pis-live-bridge.png');
  await call('Page.reload');
@@ -361,6 +359,73 @@ try {
  await until(async ()=>(await thread())?.includes('Pi fixture reply: from-chrome'),'刷新后仍是原会话');
  assert.equal(await js(`Array.from(document.querySelectorAll('article[data-kind=user] p, article.mine .message')).filter(x=>x.textContent.trim()==='from-chrome').length`),1);
  if(lan){
+  await send('abort-web-round');
+  await until(()=>js(`!!document.querySelector('#thread .reply-turn:last-child .tool-state.running')`),'执行中仍可用停止 API');
+  const windowId=await js('active.bridge');
+  const snapshot=await js(`fetch('/api/windows/${windowId}').then(r=>r.json())`);
+  assert.equal(await post(`/api/windows/${windowId}/abort`,{session:snapshot.session,round:snapshot.round-1}),409,'过时的停止请求不能中断新一轮');
+  const widths=()=>js(`[$('prompt').offsetWidth,($('send').hidden?$('stop-round'):$('send')).offsetWidth]`);
+  assert.equal(await js(`$('send').hidden&&!$('stop-round').disabled`),true);
+  const emptyWidth=await widths();
+  assert.equal(emptyWidth[1],48);
+  await input('prompt','not sent');
+  assert.equal(await js(`!$('send').hidden&&$('stop-round').hidden`),true);
+  assert.deepEqual(await widths(),emptyWidth);
+  await input('prompt','');
+  assert.equal(await js(`$('send').hidden`),true);
+  await attachPhotos(1);
+  assert.equal(await js(`!$('send').hidden&&$('stop-round').hidden&&!$('send').disabled`),true);
+  assert.deepEqual(await widths(),emptyWidth);
+  await js(`document.querySelector('#photo-draft .photo-remove').click()`);
+  assert.equal(await js(`$('send').hidden`),true);
+  await send('queued-after-stop');
+  await until(()=>js(`!$('queue-status').hidden&&!$('stop-round').disabled`),'停止前已排队');
+  await click('stop-round');
+  await until(async()=>((await thread())||'').includes('已停止回复'),'停止后保留对话与工具');
+  assert.ok((await listing()).live.some(r=>r.id===original.id),'停止不会关窗口');
+  await until(async()=>(await thread())?.includes('Pi fixture reply: queued-after-stop'),'停止不会清空后续队列');
+  const pickPath=`/api/windows/${windowId}/choice`;
+  for(const count of [2,3,5]){
+   await send(`choice-${count}`);
+   await until(()=>js(`document.querySelectorAll('.choice-option').length===${count}`),'等待选择选项');
+   for(const width of [390,320]){
+    await call('Emulation.setDeviceMetricsOverride',{width,height:640,deviceScaleFactor:1,mobile:true});
+    assert.equal(await js(`(()=>{const buttons=[...document.querySelectorAll('.choice-option')],box=buttons[0].closest('.round-choice');const rects=buttons.map(b=>b.getBoundingClientRect());return !box.closest('.activity-scroll')&&rects.every((r,i)=>r.width===rects[0].width&&(!i||r.top>=rects[i-1].bottom))&&rects[0].height>44&&$('composer').getBoundingClientRect().bottom===innerHeight;})()`),true);
+   }
+   const waiting=await js(`fetch('/api/windows/${windowId}').then(r=>r.json())`);
+   const pick={session:waiting.session,round:waiting.round,choiceId:waiting.choice.id,optionId:'opt-1'};
+   assert.equal(await post(pickPath,{...pick,session:'stale'}),409);
+   assert.equal(await post(pickPath,{...pick,round:pick.round+1}),409);
+   assert.equal(await post(pickPath,{...pick,optionId:'unknown'}),409);
+   assert.equal(await post(pickPath,{...pick,command:'no'}),422);
+   assert.equal(await post(pickPath,{...pick,optionId:'x'.repeat(3000)}),413);
+   if(count===3){
+    await js(`window.baseFetch=window.fetch;window.pickAttempts=0;window.fetch=(url,...args)=>url.endsWith('/choice')?(window.pickAttempts++,Promise.reject(new TypeError('test disconnect'))):baseFetch(url,...args);document.querySelector('[data-option="opt-1"]').click();`);
+    await until(()=>js(`window.pickAttempts===1&&document.querySelector('[data-option="opt-1"]').getAttribute('aria-disabled')==='false'&&!$('send-error').hidden`),'断线后只刷新，确认请求仍在等待才允许手动重试');
+    await js(`window.fetch=window.baseFetch`);
+   }
+   if(count===5){
+    await click('stop-round');
+    await until(()=>js(`document.querySelector('.choice-result')?.textContent==='选择已取消'`),'停止取消当前审批');
+   }else{
+    await js(`document.querySelector('[data-option="opt-1"]').focus()`);
+    await call('Input.dispatchKeyEvent',{type:'keyDown',key:' ',code:'Space',windowsVirtualKeyCode:32,text:' '});
+    await call('Input.dispatchKeyEvent',{type:'keyUp',key:' ',code:'Space',windowsVirtualKeyCode:32});
+    const receiptSelector=`[data-choice="${pick.choiceId}"] .choice-result`;
+    await until(()=>js(`document.querySelector(${JSON.stringify(receiptSelector)})?.textContent==='已选择：选项 2'`),'网页原位回执').catch(async error=>{
+     throw new Error(`${error.message}：${await js(`JSON.stringify({focus:document.activeElement.outerHTML.slice(0,200),request:choiceRequest,choice:state.choice?.id,receipt:state.choiceReceipt,error:$('send-error').textContent})`)}`);
+    });
+    assert.equal(await js(`document.activeElement.matches('.choice-result')`),true,'键盘选择后聚焦回执');
+    assert.equal(await post(pickPath,pick),409,'重复提交不生效');
+    await until(()=>js(`state.status==='idle'`),'审批后原轮结束');
+   }
+  }
+  await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
+  await send('terminal-only');
+  await until(()=>js(`state.status==='waiting_terminal'&&!document.querySelector('.choice-option')`),'普通提示只能在终端操作');
+  await click('stop-round');
+  await until(()=>js(`state.stopping===true&&document.querySelector('.round-wait')?.textContent.includes('等待终端操作')`),'尚未结束时保留真实等待状态');
+  await click('chat-menu'); await click('menu-close'); await sheet('关闭窗口？'); await click('cancel');
   await back();
   await gesture(row(archive.id)); await sheet(archive.title);
   assert.ok(await js(`document.getElementById('menu-close').hidden&&!document.getElementById('menu-delete').hidden`));

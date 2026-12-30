@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#ffffff">
+<title>pis · 会话控制原型</title>
+<style>
+:root {font:16px/1.5 system-ui,sans-serif;color:#1b293a;background:#f0f4f8;--paper:#fbfcfe;--muted:#536478;--line:#dce4ed;--soft:#edf3fb;--blue:#244f92;--red:#973b30;--brown:#704619}
+* {box-sizing:border-box} body,h1,h2,p {margin:0} [hidden] {display:none!important}
+button {font:inherit;color:inherit;min-height:44px;cursor:pointer} button:disabled {cursor:default} button:focus-visible {outline:2px solid var(--blue);outline-offset:2px}
+code {font-family:ui-monospace,monospace;overflow-wrap:anywhere}
+.preview {width:min(100%,440px);height:100dvh;margin:auto;padding:12px;display:flex;flex-direction:column}
+.preview-label {color:var(--muted);font-size:.8125rem;margin-bottom:6px}
+.scenarios,.variants {display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
+:is(.scenarios,.variants) button {border:1px solid var(--line);border-radius:10px;background:white;font-size:.8125rem;padding:0 10px}
+.variants button[aria-pressed=true] {background:var(--blue);border-color:var(--blue);color:white}
+.scenarios button[aria-pressed=true] {background:var(--soft);border-color:#bacbdf;color:var(--blue)}
+.handset {isolation:isolate;position:relative;flex:1;min-height:0;max-height:740px;display:grid;grid-template-rows:auto minmax(0,1fr) auto;overflow:hidden;border:1px solid var(--line);border-radius:16px;background:var(--paper)}
+.bar {background:#fff;padding:env(safe-area-inset-top) 12px 0;min-height:62px;display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--line)}
+.bar h1 {flex:1;min-width:0;overflow-wrap:anywhere;font-size:1.1875rem}
+.icon {width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.icon-button {display:grid;place-items:center;width:44px;border:0;border-radius:10px;background:none;flex:none}
+.icon-button:hover {background:var(--soft)}
+.chat {overflow:auto;overscroll-behavior:contain;padding:16px;display:flex;flex-direction:column;gap:18px}.chat>* {flex:none;min-width:0}
+.mine {display:flex;justify-content:end;align-items:start;gap:8px}
+.mine p {padding:9px 12px;background:#e6eefb;border-radius:12px 12px 4px 12px;font-size:.9375rem}
+.avatar {width:34px;height:34px;border-radius:9px;border:1px solid var(--line);object-fit:cover;flex:none}
+.reply {display:grid;gap:10px;font-size:.9375rem}
+.tool {display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:8px;color:var(--muted);font-size:.8125rem}
+.tool .icon {color:var(--blue)} .tool-state[data-waiting=true] {color:var(--brown);font-weight:650}
+.composer {background:white;border-top:1px solid var(--line);padding:9px 12px max(8px,env(safe-area-inset-bottom));display:grid;gap:7px}
+.request,.decision {border-top:1px solid var(--line);padding-top:10px}
+.request h2 {font-size:1rem;line-height:1.35}.request p {margin:3px 0;color:var(--muted);font-size:.8125rem}
+.request code {display:block;margin-top:5px;font-size:.8125rem}.request .hint {margin:6px 0 8px;font-size:.75rem}
+.prompt-options {display:grid;grid-template-columns:minmax(0,1fr)}
+.prompt-choice {min-width:0;display:grid;grid-template-columns:2ch minmax(0,1fr);align-items:start;gap:9px;text-align:start;padding:6px 8px;border:0;border-radius:5px;background:none;color:#1b293a;overflow-wrap:anywhere}
+.prompt-choice:hover,.prompt-choice:active {background:var(--soft)}.prompt-choice:focus-visible {outline-offset:-2px}
+.choice-number {color:var(--blue);font-size:.875rem;font-variant-numeric:tabular-nums}.prompt-choice strong,.prompt-choice small {display:block}
+.prompt-choice strong {font-size:.875rem;line-height:1.5}.prompt-choice small {color:var(--muted);font-size:.75rem;line-height:1.4}
+.decision {display:flex;align-items:baseline;gap:7px;font-size:.875rem;color:var(--muted)}.decision strong {color:var(--blue);flex:none}.decision:focus-visible {outline:2px solid var(--blue);outline-offset:3px;border-radius:3px}
+.run-note {padding:0 2px;color:var(--muted);font-size:.8125rem}
+.context {display:flex;justify-content:space-between;gap:8px;overflow:hidden;padding:1px 2px;color:var(--muted);font-size:.75rem;white-space:nowrap}
+.draft {display:flex;align-items:end;gap:6px}.draft button {flex:none;border:0;border-radius:10px;background:var(--soft);color:var(--blue);padding:0 10px}.draft .icon-button {padding:0}.draft button:disabled {color:var(--muted)}
+.draft input {min-width:0;flex:1;height:44px;border:1px solid var(--line);border-radius:10px;background:var(--paper);padding:0 9px;font:inherit;font-size:.875rem}.draft input::placeholder {color:var(--muted)}
+.draft :is(.send,.stop) {width:48px;padding:0}
+.draft .stop {background:#243750;color:white}.draft .stop svg {width:15px;height:15px;fill:currentColor}.draft .stop:hover {background:#1b293a}.draft .send:not(:disabled) {background:var(--blue);color:white}
+.menu {position:absolute;top:56px;right:10px;padding:4px;border:1px solid var(--line);border-radius:10px;background:white;box-shadow:0 8px 20px #1b293a22}
+.menu button {border:0;border-radius:7px;background:none;color:var(--red);padding:0 12px}.menu button:hover {background:#f9e9e6}
+dialog {width:min(350px,calc(100% - 28px));padding:16px;border:1px solid var(--line);border-radius:14px;color:inherit;background:var(--paper)}
+dialog::backdrop {background:#182b4266} dialog h2 {font-size:1.125rem} dialog p {margin:6px 0 14px;color:var(--muted);font-size:.875rem} .dialog-actions {display:flex;justify-content:end;gap:6px}.dialog-actions button {border:1px solid var(--line);border-radius:8px;background:white;padding:0 10px}
+.dialog-actions button[value=close] {background:#f9e9e6;color:var(--red)}
+</style>
+</head>
+<body>
+<main class="preview">
+ <p class="preview-label">通用选择器 · 交互原型，不连接 Pi</p>
+ <div class="variants" role="group" aria-label="选择示例的选项数量">
+  <button type="button" data-count="2" aria-pressed="false">2 个选项</button>
+  <button type="button" data-count="3" aria-pressed="true">3 个选项</button>
+  <button type="button" data-count="5" aria-pressed="false">5 个选项</button>
+ </div>
+ <div class="scenarios" aria-label="查看演示状态">
+  <button type="button" data-view="waiting" aria-pressed="true">等待选择</button>
+  <button type="button" data-view="running" aria-pressed="false">正在运行</button>
+  <button type="button" data-view="stopped" aria-pressed="false">已停止</button>
+ </div>
+ <section class="handset" aria-label="会话页预览">
+  <header class="bar">
+   <h1>图片附件功能</h1>
+   <button id="more" type="button" class="icon-button" aria-label="会话操作" aria-expanded="false" aria-controls="actions"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg></button>
+   <div class="menu" id="actions" hidden><button type="button" id="close-window">关闭 Pi 窗口…</button></div>
+  </header>
+  <div class="chat" id="chat">
+   <div class="mine"><p>合并到 main，然后推送远端。</p><img class="avatar" src="../src/web/avatars/user.jpg" alt="你"></div>
+   <div class="reply"><img class="avatar" src="../src/web/avatars/pi.jpg" alt="Pi"><p>已合并到 main，接下来推送到远端。</p>
+    <div class="tool"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3m6 0h4"/></svg><code id="tool-label">推送前的选项</code><span class="tool-state" id="tool-state" data-waiting="true">等待选择</span></div>
+    <section class="request" id="request" aria-labelledby="prompt-title">
+     <h2 id="prompt-title"></h2>
+     <p id="prompt-detail"></p><code id="prompt-command" hidden></code>
+     <p class="hint">点选即提交</p>
+     <div class="prompt-options" id="prompt-options" role="group" aria-labelledby="prompt-title"></div>
+    </section>
+    <p class="decision" id="decision" role="status" tabindex="-1" hidden><strong>已选择</strong><span id="selected-answer"></span></p>
+   </div>
+  </div>
+  <footer class="composer">
+   <p class="run-note" id="run-note" role="status" tabindex="-1" hidden></p>
+   <div class="context"><span><code>pi-web · main</code></span><span>gpt-6.2-sol · ctx 21%</span></div>
+   <form class="draft" id="draft">
+    <button type="button" class="icon-button" id="attach" aria-label="添加图片"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+    <input id="draft-text" aria-label="给 Pi 发消息" placeholder="给 Pi 发消息…">
+    <input id="draft-file" type="file" accept="image/*" hidden>
+    <button type="submit" class="send" id="send" hidden>发送</button>
+    <button type="button" class="icon-button stop" id="stop" aria-label="停止本轮" title="停止本轮"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2" width="12" height="12" rx="2"/></svg></button>
+   </form>
+  </footer>
+ </section>
+</main>
+<dialog id="confirm-close" aria-labelledby="close-title">
+ <form method="dialog"><h2 id="close-title">关闭 Pi 窗口？</h2><p>关闭窗口会结束 Pi 进程，已保存的对话仍可在历史中查看。</p><div class="dialog-actions"><button value="cancel" autofocus>取消</button><button value="close">关闭窗口</button></div></form>
+</dialog>
+<script>
+const $ = id => document.getElementById(id);
+const views = {
+ waiting:['等待选择',''],
+ running:['运行中','Pi 正在运行。'],
+ stopped:['已停止','本轮已停止，Pi 窗口仍然开着。'],
+ rejected:['未继续','已提交选择，本次未推送。'],
+ closed:['已关闭','Pi 窗口已关闭，对话仍保留在历史中。'],
+};
+const choices = [...document.querySelectorAll('[data-view]')];
+const counts = [...document.querySelectorAll('[data-count]')];
+const examples = {
+ 2:{title:'确认推送到远端？',detail:'将本地提交发布到 origin/main。',command:'git push origin main',options:[
+  ['允许本次推送','执行上方命令。'],['拒绝推送','本地提交保留，不执行命令。','rejected'],
+ ]},
+ 3:{title:'如何处理本地提交？',detail:'提交已保存在本地。',options:[
+  ['推送到 origin/main','更新远端的 main 分支。'],['推送到新的审阅分支','保留远端 main 不变。'],['暂不推送','保留本地提交，结束本轮。','rejected'],
+ ]},
+ 5:{title:'如何处理本地提交？',detail:'提交已保存在本地。',options:[
+  ['推送到 origin/main','更新远端的 main 分支。'],['推送到审阅分支','保留远端 main 不变。'],['先查看本次提交修改的文件和详细差异','仅查看变更，不发布。'],['只运行本地检查','运行测试，不推送提交。'],['暂不继续','保留提交，结束本轮。','rejected'],
+ ]},
+};
+let current = 'waiting', selection = '';
+function setExample(count) {
+ const example = examples[count];
+ $('tool-label').textContent = example.command || '推送前的选项';
+ for (const button of counts) button.setAttribute('aria-pressed', String(Number(button.dataset.count) === count));
+ $('prompt-title').textContent = example.title;
+ $('prompt-detail').textContent = example.detail;
+ $('prompt-command').textContent = example.command || '';
+ $('prompt-command').hidden = !example.command;
+ const options = $('prompt-options');
+ options.replaceChildren(...example.options.map(([name,detail,outcome],index) => {
+  const action=document.createElement('button'), number=document.createElement('span'), copy=document.createElement('span');
+  action.type='button';action.className='prompt-choice';
+  number.className='choice-number';number.textContent=`${index+1}.`;number.setAttribute('aria-hidden','true');
+  copy.append(Object.assign(document.createElement('strong'),{textContent:name}));
+  if (detail) copy.append(Object.assign(document.createElement('small'),{textContent:detail}));
+  action.append(number,copy);
+  action.onclick = event => {
+   if (current !== 'waiting') return;
+   selection = name;
+   show(outcome || 'running','');
+   if (event.detail === 0) $('decision').focus();
+  };
+  return action;
+ }));
+ show('waiting');
+}
+function updateDraft() {
+ const active = current === 'waiting' || current === 'running';
+ const hasDraft = !!$('draft-text').value.trim() || !!$('draft-file').files.length;
+ const canStop = active && !hasDraft;
+ $('stop').hidden = !canStop;
+ $('send').hidden = canStop;
+ $('send').disabled = !hasDraft || current === 'closed';
+ $('attach').disabled = $('draft-text').disabled = current === 'closed';
+}
+function show(view, notice = views[view][1]) {
+ current = view;
+ $('tool-state').textContent = views[view][0];
+ $('tool-state').dataset.waiting = String(view === 'waiting');
+ if (view === 'waiting') selection = '';
+ $('request').hidden = view !== 'waiting';
+ $('selected-answer').textContent = selection;
+ $('decision').hidden = !selection;
+ if (view === 'waiting') {
+  const chat = $('chat');
+  chat.scrollTop += $('request').getBoundingClientRect().top - chat.getBoundingClientRect().top - 8;
+ }
+ $('run-note').hidden = !notice;
+ $('run-note').textContent = notice;
+ $('more').disabled = view === 'closed';
+ for (const button of choices) button.setAttribute('aria-pressed', String(button.dataset.view === view));
+ updateDraft();
+}
+function menu(open) { $('actions').hidden = !open; $('more').setAttribute('aria-expanded', String(open)); }
+for (const button of choices) button.onclick = () => { menu(false); show(button.dataset.view); };
+for (const button of counts) button.onclick = () => { menu(false); setExample(Number(button.dataset.count)); };
+const preset = location.hash.slice(1);
+setExample(['2','3','5'].includes(preset) ? Number(preset) : 3);
+$('stop').onclick = () => { show('stopped'); $('draft-text').focus(); };
+$('draft-text').oninput = $('draft-file').onchange = updateDraft;
+$('attach').onclick = () => $('draft-file').click();
+$('draft').onsubmit = event => {
+ event.preventDefault(); if ($('send').disabled) return;
+ $('draft-text').value = $('draft-file').value = '';
+ if (current === 'waiting') { $('run-note').hidden = false; $('run-note').textContent = '消息已排队，等待你处理审批。'; updateDraft(); }
+ else show('running','已接收消息，Pi 正在处理。');
+};
+$('more').onclick = () => { menu($('actions').hidden); if (!$('actions').hidden) $('close-window').focus(); };
+$('close-window').onclick = () => { menu(false); $('confirm-close').returnValue = ''; $('confirm-close').showModal(); };
+$('confirm-close').onclose = () => {
+ if ($('confirm-close').returnValue === 'close') { show('closed'); choices[0].focus(); }
+ else $('more').focus();
+};
+document.addEventListener('click', event => { if (!$('actions').hidden && !event.target.closest('#more,#actions')) menu(false); });
+document.addEventListener('keydown', event => { if (event.key === 'Escape' && !$('actions').hidden) { menu(false); $('more').focus(); } });
+</script>
+</body>
+</html>
