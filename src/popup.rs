@@ -189,7 +189,15 @@ fn hop(
     let (_send, catalogue) = std::sync::mpsc::channel();
     let mut windows = HashMap::new();
     loop {
-        let action = app.run(terminal, &catalogue, &mut windows, &pi, &manager)?;
+        let action = app.run(
+            terminal,
+            &catalogue,
+            &mut windows,
+            &pi,
+            &manager,
+            #[cfg(unix)]
+            None,
+        )?;
         let visit = match action {
             Action::Quit => break,
             Action::Visit(window) => Ok(window),

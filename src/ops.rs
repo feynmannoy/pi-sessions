@@ -67,6 +67,25 @@ impl Pi {
             .env("PIS_EXECUTABLE", std::env::current_exe()?)
             .arg("-e")
             .arg(script);
+        #[cfg(unix)]
+        if let Ok(pane) = std::env::var("TMUX_PANE")
+            && let (Ok(default_socket), Ok(window)) = (
+                crate::tmux::bridge_path(&pane),
+                crate::tmux::bridge_window(&pane),
+            )
+        {
+            let socket = std::env::var_os("PIS_WEB_SOCKET")
+                .filter(|path| Path::new(path).exists())
+                .map(PathBuf::from)
+                .unwrap_or(default_socket);
+            let bridge = extension.path().join("web-bridge.ts");
+            fs::write(&bridge, include_bytes!("../extensions/web-bridge.ts"))?;
+            command
+                .env("PIS_WEB_SOCKET", socket)
+                .env("PIS_WEB_WINDOW", window)
+                .arg("-e")
+                .arg(bridge);
+        }
         if let Some(session) = session {
             command.arg("--session").arg(session);
         }
@@ -79,6 +98,13 @@ impl Pi {
     }
 
     pub fn rename(&self, session: &Session, name: &str) -> String {
+        match self.rename_result(session, name) {
+            Ok(()) => format!("Renamed to {name}"),
+            Err(error) => format!("Rename failed: {error}"),
+        }
+    }
+
+    pub(crate) fn rename_result(&self, session: &Session, name: &str) -> io::Result<()> {
         let mut command = self.command();
         command
             .args([
@@ -95,13 +121,13 @@ impl Pi {
             "{}\n",
             json!({"id":"rename", "type":"set_session_name", "name":name})
         );
-        match rename_rpc(command, input.as_bytes()) {
-            Ok(reply) if reply["success"] == true => format!("Renamed to {name}"),
-            Ok(reply) => format!(
-                "Rename failed: {}",
-                single_line(reply["error"].as_str().unwrap_or("Pi rejected the title"))
-            ),
-            Err(error) => format!("Rename failed: {error}"),
+        let reply = rename_rpc(command, input.as_bytes())?;
+        if reply["success"] == true {
+            Ok(())
+        } else {
+            Err(io::Error::other(single_line(
+                reply["error"].as_str().unwrap_or("Pi rejected the title"),
+            )))
         }
     }
 }
@@ -235,35 +261,41 @@ pub fn trash(targets: &[Session]) -> String {
     let mut count = 0;
     let mut first_error = None;
     for session in targets {
-        let error = if !session.file.current() {
-            "Session changed on disk; review it before trying again.".into()
-        } else {
-            match Command::new("trash")
-                .arg(&session.file.path)
-                .stdin(Stdio::null())
-                .output()
-            {
-                Ok(output) if output.status.success() => {
-                    count += 1;
-                    continue;
-                }
-                Ok(output) => format!(
-                    "Trash failed: {}",
-                    single_line(&String::from_utf8_lossy(&output.stderr))
-                ),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    return "Trash unavailable: install the trash command.".into();
-                }
-                Err(error) => format!("Trash failed: {error}"),
+        match trash_session(session) {
+            Ok(()) => count += 1,
+            Err(error) => {
+                first_error.get_or_insert(error.to_string());
             }
-        };
-        first_error.get_or_insert(error);
+        }
     }
     match first_error {
         None if count == 1 => "Moved session to Trash.".into(),
         None => format!("Moved {count} sessions to Trash."),
         Some(error) if targets.len() == 1 => error,
         Some(error) => format!("Trashed {count}, failed {}. {error}", targets.len() - count),
+    }
+}
+
+pub(crate) fn trash_session(session: &Session) -> io::Result<()> {
+    if !session.file.current() {
+        return Err(io::Error::other(
+            "Session changed on disk; review it before trying again.",
+        ));
+    }
+    match Command::new("trash")
+        .arg(&session.file.path)
+        .stdin(Stdio::null())
+        .output()
+    {
+        Ok(output) if output.status.success() => Ok(()),
+        Ok(output) => Err(io::Error::other(format!(
+            "Trash failed: {}",
+            single_line(&String::from_utf8_lossy(&output.stderr))
+        ))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Err(io::Error::other(
+            "Trash unavailable: install the trash command.",
+        )),
+        Err(error) => Err(error),
     }
 }
 

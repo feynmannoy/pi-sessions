@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>pis · 本机联调</title>
+<style>
+:root{font:16px/1.55 system-ui,sans-serif;color:#1b293a;background:#f4f7fb;--line:#dce4ed;--blue:#244f92}*{box-sizing:border-box}body{margin:0}[hidden]{display:none!important}main{width:min(100%,680px);min-height:100dvh;margin:auto;padding:16px;background:#fbfcfe;display:grid;grid-template-rows:auto minmax(200px,1fr) auto;gap:14px;height:100dvh}h1,h2,p{margin:0}h1{font-size:1.125rem}h2{font-size:1rem}small,#status,#directory{color:#536478}header{display:grid;gap:6px}input,textarea,select,button{font:inherit;border:1px solid var(--line);border-radius:9px;padding:8px 10px;min-height:44px;color:inherit;background:white}select,textarea{width:100%;min-width:0}textarea{resize:vertical}button{background:var(--blue);color:white;white-space:nowrap}button:disabled{background:#e8eef6;color:#536478}button:not(:disabled){cursor:pointer}:focus-visible{outline:2px solid #3b68a9;outline-offset:2px}form{display:flex;align-items:flex-end;gap:8px}#thread{min-height:0;overflow:auto;border-top:1px solid var(--line);padding:12px 0;display:flex;flex-direction:column;gap:14px}article{display:grid;gap:3px}article p{white-space:pre-wrap;overflow-wrap:anywhere}article[data-kind=user]{align-self:flex-end;padding:8px 12px;background:#e7eefb;border-radius:12px 12px 3px 12px;max-width:88%}article[data-kind=tool]{padding:8px 12px;background:#eef3fa;border:1px solid var(--line);border-radius:9px;font:13px/1.5 ui-monospace,monospace}#error{color:#973b30;margin-top:5px}
+</style>
+<main>
+ <header>
+  <h1>pis · 本机联调</h1>
+  <label for="windows">运行中的 Pi 窗口</label>
+  <select id="windows" disabled><option>等待 Pi 窗口</option></select>
+  <p id="directory"></p>
+  <small id="status" role="status">正在连接本机服务…</small>
+ </header>
+ <section id="thread" aria-label="对话记录" tabindex="0"></section>
+ <div>
+  <form id="compose"><textarea id="prompt" aria-label="给 Pi 发消息" placeholder="给 Pi 发消息…" rows="1" required disabled></textarea><button id="send" disabled>发送</button></form>
+  <p id="error" role="alert" hidden></p>
+ </div>
+</main>
+<script src="/app.js" defer></script>
+</html>

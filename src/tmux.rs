@@ -70,7 +70,7 @@ const FORMAT: &str = "#{session_id}\t#{window_id}";
 const ROOT_OPTION: &str = "@pis-root";
 const PICKER_ROOT_OPTION: &str = "@pis-picker-root";
 const PICKER_OPTION: &str = "@pis-picker";
-const PICKER_UI: &str = "5";
+const PICKER_UI: &str = "7";
 const START_TIMEOUT: Duration = Duration::from_secs(12);
 
 fn without_newline(bytes: &[u8]) -> &[u8] {
@@ -155,7 +155,16 @@ fn set_root_markers(session: &str, picker: &str, root: &Path) -> io::Result<()> 
 
 fn forward_environment(command: &mut Command) {
     // tmux may have been started before the current PATH or Pi configuration was set.
-    for name in ["PATH", "PI_CODING_AGENT_DIR", "PI_OFFLINE", "NO_COLOR"] {
+    for name in [
+        "PATH",
+        "PI_CODING_AGENT_DIR",
+        "PI_OFFLINE",
+        "NO_COLOR",
+        "PIS_WEB_BIND",
+        "PIS_WEB_PORT",
+        "PIS_WEB_CERT",
+        "PIS_WEB_KEY",
+    ] {
         if let Some(value) = env::var_os(name) {
             let mut entry = OsString::from(format!("{name}="));
             entry.push(value);
@@ -180,7 +189,32 @@ fn outer_tmux_supports_sync() -> bool {
         })
 }
 
-pub fn enter(root: &Path, explicit_root: bool) -> io::Result<()> {
+#[cfg(unix)]
+fn web_socket() -> io::Result<PathBuf> {
+    let value = run(&["show-environment", "-t", TARGET, "PIS_WEB_SOCKET"])?;
+    value
+        .trim_end_matches('\n')
+        .strip_prefix("PIS_WEB_SOCKET=")
+        .map(PathBuf::from)
+        .ok_or_else(|| io::Error::other("no active web bridge"))
+}
+
+#[cfg(unix)]
+pub(crate) fn web_url() -> io::Result<String> {
+    let socket = web_socket()?;
+    let _connection = std::os::unix::net::UnixStream::connect(&socket)?;
+    Ok(std::fs::read_to_string(socket.with_file_name("url"))?)
+}
+
+pub fn enter(root: &Path, explicit_root: bool, web: Option<&Path>) -> io::Result<()> {
+    #[cfg(unix)]
+    if web.is_some()
+        && web_socket().is_ok_and(|path| std::os::unix::net::UnixStream::connect(path).is_ok())
+    {
+        return Err(io::Error::other(
+            "a web bridge is already running; use --web-url",
+        ));
+    }
     let cwd = env::current_dir()?;
     let existing = output(command().args(["has-session", "-t", TARGET]))?;
     let mut obsolete_picker = None;
@@ -204,8 +238,9 @@ pub fn enter(root: &Path, explicit_root: bool) -> io::Result<()> {
         let effective_root = path_from_bytes(&stored);
         let previous = window_marker.or(command_marker).map(|(id, _)| id);
         let ids = if let Some(picker) = previous.as_ref().filter(|picker| {
-            run(&["display-message", "-p", "-t", picker, "#{@pis-picker-ui}"])
-                .is_ok_and(|revision| revision.trim_end() == PICKER_UI)
+            web.is_none()
+                && run(&["display-message", "-p", "-t", picker, "#{@pis-picker-ui}"])
+                    .is_ok_and(|revision| revision.trim_end() == PICKER_UI)
         }) {
             run(&["display-message", "-p", "-t", picker, FORMAT])?
         } else {
@@ -255,6 +290,13 @@ pub fn enter(root: &Path, explicit_root: bool) -> io::Result<()> {
         .trim_end()
         .split_once('\t')
         .ok_or_else(|| io::Error::other("could not identify the pis tmux window"))?;
+    if let Some(socket) = web {
+        checked(output(
+            command()
+                .args(["set-environment", "-t", session, "PIS_WEB_SOCKET"])
+                .arg(socket),
+        )?)?;
+    }
     // Heal missing markers on every entry so a managed picker never becomes unusable.
     set_root_markers(session, picker, &effective_root)?;
     run(&["set-option", "-t", session, PICKER_OPTION, picker])?;
@@ -375,6 +417,22 @@ pub fn prepare_pi_window() -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+pub(crate) fn bridge_path(target: &str) -> io::Result<PathBuf> {
+    let socket = pane_path(target, "#{socket_path}")?;
+    if !socket.is_absolute() {
+        return Err(io::Error::other("could not locate the private tmux socket"));
+    }
+    Ok(socket.with_extension("pis-web.sock"))
+}
+
+#[cfg(unix)]
+pub(crate) fn bridge_window(pane: &str) -> io::Result<String> {
+    Ok(run(&["display-message", "-p", "-t", pane, "#{window_id}"])?
+        .trim()
+        .into())
+}
+
 pub(crate) fn pane_path(pane: &str, format: &str) -> io::Result<PathBuf> {
     raw(&["display-message", "-p", "-t", pane, format])
         .map(|bytes| path_from_bytes(without_newline(&bytes)))
@@ -430,6 +488,11 @@ pub struct Manager {
 impl Manager {
     pub(crate) fn from_ids(session: String, picker: String) -> Self {
         Self { session, picker }
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn web_manager(&self) -> Self {
+        Self::from_ids(self.session.clone(), self.picker.clone())
     }
 
     pub(crate) fn picker(&self) -> &str {
@@ -549,6 +612,60 @@ impl Manager {
             .collect())
     }
 
+    #[cfg(unix)]
+    pub(crate) fn file_action_lock(&self) -> io::Result<std::fs::File> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let path = bridge_path(&self.picker)?.with_extension("actions.lock");
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(path)?;
+        file.lock()?;
+        Ok(file)
+    }
+
+    pub(crate) fn with_history<T>(
+        &self,
+        targets: &[Session],
+        action: impl FnOnce() -> io::Result<T>,
+    ) -> io::Result<T> {
+        #[cfg(unix)]
+        let _guard = self.file_action_lock()?;
+        let claims = self.file_claims()?;
+        for session in targets {
+            if claimed(&claims, &session.file.path).is_some() {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "Session is running.",
+                ));
+            }
+            if !session.file.current() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Session changed on disk.",
+                ));
+            }
+        }
+        action()
+    }
+
+    fn file_claims(&self) -> io::Result<Vec<(PathBuf, String)>> {
+        // Query file claims separately: titles and working directories may contain separators.
+        let ids = run(&["list-windows", "-t", &self.session, "-F", "#{window_id}"])?;
+        let mut claims = Vec::new();
+        for id in ids.lines() {
+            let file = raw(&["show-options", "-wqv", "-t", id, "@pis-file"])?;
+            let file = without_newline(&file);
+            if !file.is_empty() {
+                claims.push((path_from_bytes(file), id.to_owned()));
+            }
+        }
+        Ok(claims)
+    }
+
     pub fn close(&self, window: &str) -> io::Result<()> {
         run(&["kill-window", "-t", window])?;
         Ok(())
@@ -577,11 +694,18 @@ impl Manager {
         resume: bool,
         mut on_wait: impl FnMut(Option<usize>) -> io::Result<bool>,
     ) -> io::Result<String> {
-        if resume
-            && let Some(session) = session
-            && let Some(window) = self.active()?.get(&session.file.path)
-        {
-            return Ok(window.id.clone());
+        #[cfg(unix)]
+        let _guard = self.file_action_lock()?;
+        if resume && let Some(session) = session {
+            if let Some(window) = claimed(&self.file_claims()?, &session.file.path) {
+                return Ok(window.to_owned());
+            }
+            if !session.file.path.is_file() {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "Session no longer exists.",
+                ));
+            }
         }
 
         let report = tempfile::NamedTempFile::new()?;
@@ -613,6 +737,20 @@ impl Manager {
         }
         let window = checked(output(&mut new)?)?;
         let window = window.trim_end();
+        // Claim the file before releasing the same lock used for history mutations.
+        if resume && let Some(session) = session {
+            let marker = checked(output(
+                command()
+                    .args(["set-option", "-w", "-t", window, "@pis-file"])
+                    .arg(&session.file.path),
+            )?);
+            if let Err(error) = marker {
+                let _ = self.close(window);
+                return Err(error);
+            }
+        }
+        #[cfg(unix)]
+        drop(_guard);
         let started = Instant::now();
         let mut last_tick = None;
         let mut first_visible = None;
@@ -699,6 +837,19 @@ impl Manager {
             thread::sleep(Duration::from_millis(120));
         }
     }
+}
+
+fn claimed<'a>(claims: &'a [(PathBuf, String)], path: &Path) -> Option<&'a str> {
+    let canonical = path.canonicalize().ok();
+    claims
+        .iter()
+        .find(|(file, _)| {
+            file == path
+                || canonical
+                    .as_ref()
+                    .is_some_and(|path| file.canonicalize().as_ref().ok() == Some(path))
+        })
+        .map(|(_, id)| id.as_str())
 }
 
 #[cfg(test)]

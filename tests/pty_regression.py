@@ -2,12 +2,16 @@
 """Exercise pis against isolated tmux servers and a deterministic Pi stand-in."""
 import errno
 import fcntl
+import hashlib
+import http.client
 import json
 import os
 import pathlib
 import pty
 import re
 import select
+import socket
+import ssl
 import struct
 import subprocess
 import sys
@@ -15,6 +19,7 @@ import tempfile
 import termios
 import time
 import unittest
+from urllib.parse import urlsplit
 
 BINARY = os.path.abspath(sys.argv.pop(1))
 SWITCHER_READY = re.compile(rb'Enter(?: |\x1b\[C|\x1b\[[0-9;]*m|\x1b\(B)+Switch')
@@ -77,11 +82,11 @@ for path do mv "$path" "$PIS_TEST_ROOT/trashed.jsonl" || exit 1; done
         return subprocess.run(['tmux', '-L', 'pis', '-f', '/dev/null', *args], env=self.env,
                               capture_output=True, text=True, check=check).stdout
 
-    def start(self, cwd='a'):
+    def start(self, cwd='a', extra=()):
         attached = len(self.tmux('list-clients', check=False).splitlines())
         master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 35, 140, 0, 0))
-        proc = subprocess.Popen([BINARY, '--session-dir', str(self.root / 'sessions')],
+        proc = subprocess.Popen([BINARY, '--session-dir', str(self.root / 'sessions'), *extra],
                                 stdin=slave, stdout=slave, stderr=slave, cwd=self.root / cwd,
                                 env=self.env)
         os.close(slave)
@@ -120,6 +125,10 @@ for path do mv "$path" "$PIS_TEST_ROOT/trashed.jsonl" || exit 1; done
     def send(self, *keys):
         self.tmux('send-keys', '-t', 'pis:', *keys)
 
+    def pairing(self):
+        pattern = r'Address: (https://127\.0\.0\.1:\d+)[\s\S]*?Pairing code: (\d{6})[\s\S]*?([0-9a-f]{32})[^\n]*\n[^0-9a-f\n]*([0-9a-f]{32})'
+        return self.wait(lambda: re.search(pattern, self.screen())).groups()
+
     def session(self, text, filename='session.jsonl', cwd='a'):
         path = self.root / 'sessions' / filename
         path.write_text(json.dumps({'type': 'session', 'cwd': str(self.root / cwd)}) + '\n')
@@ -147,6 +156,128 @@ class Regression(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory(prefix='pis-test-', dir='/tmp')
         self.addCleanup(self.directory.cleanup)
+
+    def test_web_roundtrip_through_the_same_pi_window(self):
+        chrome = os.environ.get('CHROME_BIN', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
+        if not pathlib.Path(chrome).is_file():
+            self.skipTest('Set CHROME_BIN to run the browser roundtrip')
+        with Rig(self.directory.name) as rig:
+            fixtures = pathlib.Path(__file__).resolve().parent
+            stub = rig.root / 'bin/pi'
+            stub.write_bytes((fixtures / 'web-pi-fixture.mjs').read_bytes())
+            path = rig.session('bridge-roundtrip')
+            proc, _ = rig.start(extra=('--web', '0'))
+            self.assertIsNone(proc.poll())
+            url = subprocess.check_output([BINARY, '--web-url'], env=rig.env, text=True).strip()
+            self.assertTrue(url.startswith('http://127.0.0.1:'))
+            rig.see('bridge-roundtrip')
+            rig.send('Enter')
+            rig.see('PI web fixture ready')
+            window = rig.tmux('display-message', '-p', '-t', 'pis:', '#{window_id}').strip()
+            rig.send('from-terminal', 'Enter')
+            rig.see('Pi fixture reply: from-terminal')
+            result = subprocess.run(['node', str(fixtures / 'web-roundtrip.mjs'), url, chrome],
+                                    env=rig.env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            rig.see('Pi fixture reply: from-chrome')
+            self.assertEqual(rig.tmux('display-message', '-p', '-t', 'pis:', '#{window_id}').strip(), window)
+            records = [json.loads(line).get('message', {}) for line in path.read_text().splitlines()]
+            self.assertEqual([m.get('content') for m in records if m.get('role') == 'user'],
+                             ['bridge-roundtrip', 'from-terminal', 'from-chrome'])
+
+    def test_web_hotkey_pairs_to_a_window_opened_before_the_server(self):
+        chrome = os.environ.get('CHROME_BIN', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
+        if not pathlib.Path(chrome).is_file():
+            self.skipTest('Set CHROME_BIN to run the browser roundtrip')
+        with Rig(self.directory.name) as rig:
+            fixtures = pathlib.Path(__file__).resolve().parent
+            (rig.root / 'bin/pi').write_bytes((fixtures / 'web-pi-fixture.mjs').read_bytes())
+            rig.env['PIS_WEB_BIND'] = '127.0.0.1'
+            rig.env.pop('PIS_WEB_PORT', None)
+            listener = socket.socket()
+            self.addCleanup(listener.close)
+            try:
+                listener.bind(('127.0.0.1', 8765))
+                listener.listen()
+            except OSError as error:
+                if error.errno != errno.EADDRINUSE:
+                    raise
+            archive = rig.session('history-only', 'archive.jsonl')
+            path = rig.session('bridge-roundtrip')
+            proc, _ = rig.start()
+            self.assertIsNone(proc.poll())
+            rig.see('bridge-roundtrip')
+            rig.send('Enter')
+            rig.see('PI web fixture ready')
+            window = rig.tmux('display-message', '-p', '-t', 'pis:', '#{window_id}').strip()
+            rig.send('from-terminal', 'Enter')
+            rig.see('Pi fixture reply: from-terminal')
+            rig.tmux('select-window', '-t', 'pis:sessions')
+            rig.see('Running')
+            rig.send('C-k')
+            url, code, left, right = rig.pairing()
+            self.assertNotEqual(url, 'https://127.0.0.1:8765')
+            result = subprocess.run(['node', str(fixtures / 'web-roundtrip.mjs'), url, chrome, code, left + right],
+                                    env=rig.env, capture_output=True, text=True, timeout=65)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            records = [json.loads(line).get('message', {}) for line in path.read_text().splitlines()]
+            self.assertEqual([m.get('content') for m in records if m.get('role') == 'user'],
+                             ['bridge-roundtrip', 'from-terminal', 'from-chrome'])
+            self.assertIn('Pi fixture reply: from-chrome', rig.tmux('capture-pane', '-p', '-t', window))
+            self.assertEqual(rig.tmux('list-windows', '-t', 'pis', '-F', '#{@pis-managed}').splitlines().count('1'), 2)
+            launches = (rig.root / 'web-launches').read_text().splitlines()
+            self.assertEqual(len(launches), 3)
+            self.assertEqual([pathlib.Path(p).resolve() for p in launches[:2]], [path.resolve(), archive.resolve()])
+            self.assertEqual([json.loads(line).get('message', {}).get('content') for line in archive.read_text().splitlines()
+                              if json.loads(line).get('message', {}).get('role') == 'user'], ['history-only', 'resume-once'])
+            self.assertIn('keep-this-reply', (rig.root / 'trashed.jsonl').read_text())
+            rig.send('s')
+            rig.see('Web service stopped')
+            self.assertIn('Pi fixture reply: from-chrome', rig.tmux('capture-pane', '-p', '-t', window))
+
+    def test_web_delete_cannot_race_terminal_resume(self):
+        with Rig(self.directory.name) as rig:
+            path = rig.session('resume race')
+            rig.env.update(PIS_WEB_BIND='127.0.0.1', PIS_WEB_PORT='0')
+            rig.start()
+            rig.see('resume race')
+            rig.send('C-k')
+            url, code, left, right = rig.pairing()
+            address = urlsplit(url)
+            cookie = ''
+
+            def request(route, data=None):
+                conn = http.client.HTTPSConnection(address.hostname, address.port, timeout=5,
+                                                    context=ssl._create_unverified_context())
+                try:
+                    conn.connect()
+                    self.assertEqual(hashlib.sha256(conn.sock.getpeercert(binary_form=True)).hexdigest(), left + right)
+                    conn.request('GET' if data is None else 'POST', route,
+                                 None if data is None else json.dumps(data),
+                                 {'Origin': url, 'Cookie': cookie, 'Content-Type': 'application/json'})
+                    response = conn.getresponse()
+                    return response.status, response.getheader('Set-Cookie'), response.read()
+                finally:
+                    conn.close()
+
+            status, cookie, _ = request('/api/pair', {'code': code})
+            self.assertEqual(status, 204)
+            cookie = cookie.split(';')[0]
+            status, _, body = request('/api/workbench')
+            self.assertEqual(status, 200)
+            route = '/api/history/' + json.loads(body)['history'][0]['id']
+            rig.send('Escape')
+            rig.wait(lambda: 'Phone pairing' not in rig.screen())
+            rig.send('Enter')
+            rig.see('Opening session')
+            rig.wait(lambda: str(path) in rig.tmux('list-windows', '-t', 'pis', '-F', '#{@pis-file}'))
+            self.assertEqual(request(route, {'action': 'delete'})[0], 409)
+            self.assertTrue(path.exists())
+            rig.send('Escape')
+            rig.see('Cancelled')
+            self.assertEqual(request(route, {'action': 'delete'})[0], 204)
+            self.assertFalse(path.exists())
+            self.assertTrue((rig.root / 'trashed.jsonl').exists())
 
     def test_cancel_silent_start(self):
         with Rig(self.directory.name) as rig:

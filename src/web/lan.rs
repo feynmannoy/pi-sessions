@@ -1,0 +1,904 @@
+use super::{
+    Access, Hub, Item, Operation, Rejected, Security, Service, Tool, hex, perform, prompt_text,
+    random_token, reject, router, script,
+};
+use crate::{
+    ops::{self, Pi},
+    session::{self, Discovery, FileKey, Session},
+    tmux,
+};
+use axum::{
+    Json, Router,
+    extract::{Path as RoutePath, State},
+    http::{StatusCode, header},
+    response::{Html, IntoResponse, Response},
+    routing::{get, post},
+};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, pem::PemObject};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::{
+    collections::{BTreeSet, HashMap, HashSet, hash_map::RandomState},
+    env, fs,
+    hash::BuildHasher,
+    io,
+    net::{Ipv4Addr, TcpListener, UdpSocket},
+    os::unix::{
+        fs::{FileTypeExt, PermissionsExt},
+        net::{UnixListener, UnixStream},
+    },
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+const PORT: u16 = 8765;
+const CODE_TTL: Duration = Duration::from_secs(5 * 60);
+const DEVICE_TTL: Duration = Duration::from_secs(12 * 60 * 60);
+
+pub(crate) struct PairingInfo {
+    pub url: String,
+    pub code: String,
+    pub fingerprint: Option<String>,
+}
+
+pub(crate) struct LanBridge {
+    _service: Service,
+    _socket: SocketPath,
+    pairing: Arc<Mutex<Pairing>>,
+    url: String,
+    fingerprint: Option<String>,
+}
+
+struct SocketPath(PathBuf);
+impl Drop for SocketPath {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+impl LanBridge {
+    pub(crate) fn start(manager: &tmux::Manager, root: &Path) -> io::Result<Self> {
+        let ip = local_address()?;
+        let port = option("PIS_WEB_PORT")?
+            .map(|text| text.parse::<u16>().map_err(io::Error::other))
+            .transpose()?;
+        let listener = bind_http(ip, port)?;
+        listener.set_nonblocking(true)?;
+        let host = listener.local_addr()?.to_string();
+        let url = format!("https://{host}");
+        let (tls, fingerprint) = tls_config(ip)?;
+        let path = tmux::bridge_path(manager.picker())?;
+        let (local, socket) = bind_private(&path)?;
+        let pairing = Arc::new(Mutex::new(Pairing::default()));
+        let hub = Arc::new(Hub::default());
+        let state = Arc::new(Workbench {
+            manager: manager.web_manager(),
+            root: root.to_owned(),
+            hub: hub.clone(),
+            pairing: pairing.clone(),
+            history: Mutex::default(),
+        });
+        let routes = Router::new()
+            .route("/", get(|| async { Html(include_str!("lan.html")) }))
+            .route(
+                "/workbench.js",
+                get(|| async { script(include_str!("workbench.js")) }),
+            )
+            .route("/api/pair", post(pair))
+            .route("/api/workbench", get(workbench))
+            .route("/api/sessions", post(create))
+            .route("/api/live/{id}", post(live_action))
+            .route("/api/history/{id}", get(history).post(history_action))
+            .route("/api/history/{id}/prompt", post(resume_prompt))
+            .with_state(state);
+        let app = router(
+            hub.clone(),
+            Security {
+                host,
+                origin: url.clone(),
+                access: Access::Paired(pairing.clone()),
+            },
+            Some(routes),
+        );
+        let service = Service::start(local, hub, move || async move {
+            axum_server::from_tcp_rustls(listener, tls)?
+                .serve(app.into_make_service())
+                .await
+        })?;
+        Ok(Self {
+            _service: service,
+            _socket: socket,
+            pairing,
+            url,
+            fingerprint,
+        })
+    }
+
+    pub(crate) fn code(&self) -> io::Result<PairingInfo> {
+        let code = self.pairing.lock().unwrap().issue()?;
+        Ok(PairingInfo {
+            url: self.url.clone(),
+            code,
+            fingerprint: self.fingerprint.clone(),
+        })
+    }
+}
+
+fn option(name: &str) -> io::Result<Option<String>> {
+    env::var_os(name)
+        .map(|value| {
+            value
+                .into_string()
+                .map_err(|_| io::Error::other(format!("{name} must be UTF-8")))
+        })
+        .transpose()
+}
+
+fn bind_http(ip: Ipv4Addr, port: Option<u16>) -> io::Result<TcpListener> {
+    if let Some(port) = port {
+        return TcpListener::bind((ip, port));
+    }
+    for port in PORT..=PORT + 20 {
+        match TcpListener::bind((ip, port)) {
+            Err(error) if error.kind() == io::ErrorKind::AddrInUse => continue,
+            result => return result,
+        }
+    }
+    TcpListener::bind((ip, 0))
+}
+
+fn local_address() -> io::Result<Ipv4Addr> {
+    let address = if let Some(value) = option("PIS_WEB_BIND")? {
+        value.parse::<Ipv4Addr>().map_err(io::Error::other)?
+    } else {
+        let route = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+        // UDP connect only selects a route; it does not send a datagram.
+        route.connect((Ipv4Addr::new(192, 0, 2, 1), 9))?;
+        match route.local_addr()?.ip() {
+            std::net::IpAddr::V4(ip) => ip,
+            _ => return Err(io::Error::other("no LAN IPv4 address")),
+        }
+    };
+    if !(address.is_private() || address.is_loopback() || address.is_link_local()) {
+        return Err(io::Error::other(
+            "no private LAN address; set PIS_WEB_BIND to your Wi-Fi IPv4 address",
+        ));
+    }
+    Ok(address)
+}
+
+fn bind_private(path: &Path) -> io::Result<(UnixListener, SocketPath)> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("missing tmux socket directory"))?;
+    if fs::symlink_metadata(parent)?.permissions().mode() & 0o077 != 0 {
+        return Err(io::Error::other("the tmux socket directory is not private"));
+    }
+    match fs::symlink_metadata(path) {
+        Ok(info) if info.file_type().is_socket() => match UnixStream::connect(path) {
+            Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
+                fs::remove_file(path)?
+            }
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AddrInUse,
+                    "pis-web is already running",
+                ));
+            }
+        },
+        Ok(_) => {
+            return Err(io::Error::other(
+                "the bridge path already exists and is not a socket",
+            ));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let listener = UnixListener::bind(path)?;
+    let socket = SocketPath(path.to_owned());
+    listener.set_nonblocking(true)?;
+    Ok((listener, socket))
+}
+
+fn tls_config(ip: Ipv4Addr) -> io::Result<(axum_server::tls_rustls::RustlsConfig, Option<String>)> {
+    let (chain, key, fingerprint) = match (option("PIS_WEB_CERT")?, option("PIS_WEB_KEY")?) {
+        (Some(cert), Some(key)) => (
+            CertificateDer::pem_file_iter(cert)
+                .map_err(io::Error::other)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(io::Error::other)?,
+            PrivateKeyDer::from_pem_file(key).map_err(io::Error::other)?,
+            None,
+        ),
+        (None, None) => {
+            let mut params =
+                rcgen::CertificateParams::new(vec![ip.to_string()]).map_err(io::Error::other)?;
+            let now = time::OffsetDateTime::now_utc();
+            params.not_before = now - time::Duration::days(1);
+            params.not_after = now + time::Duration::days(30);
+            let key = rcgen::KeyPair::generate().map_err(io::Error::other)?;
+            let cert = params.self_signed(&key).map_err(io::Error::other)?;
+            let fingerprint =
+                hex(ring::digest::digest(&ring::digest::SHA256, cert.der().as_ref()).as_ref());
+            (
+                vec![cert.der().clone()],
+                PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+                Some(fingerprint),
+            )
+        }
+        _ => {
+            return Err(io::Error::other(
+                "set both PIS_WEB_CERT and PIS_WEB_KEY, or neither",
+            ));
+        }
+    };
+    #[allow(
+        deprecated,
+        reason = "Keep the ring TLS backend buildable without an AWS-LC toolchain"
+    )]
+    let provider = rustls::crypto::ring::default_provider();
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+        .with_safe_default_protocol_versions()
+        .map_err(io::Error::other)?
+        .with_no_client_auth()
+        .with_single_cert(chain, key)
+        .map_err(io::Error::other)?;
+    Ok((
+        axum_server::tls_rustls::RustlsConfig::from_config(Arc::new(config)),
+        fingerprint,
+    ))
+}
+
+#[derive(Default)]
+pub(super) struct Pairing {
+    offer: Option<(String, Instant, u8)>,
+    device: Option<(String, Instant)>,
+}
+
+impl Pairing {
+    fn issue(&mut self) -> io::Result<String> {
+        let mut random = [0u8; 4];
+        let number = loop {
+            getrandom::fill(&mut random).map_err(io::Error::other)?;
+            let n = u32::from_ne_bytes(random);
+            if n < 4_294_000_000 {
+                break n % 1_000_000;
+            }
+        };
+        let code = format!("{number:06}");
+        self.offer = Some((code.clone(), Instant::now() + CODE_TTL, 5));
+        Ok(code)
+    }
+
+    fn accept(&mut self, code: &str) -> Result<String, StatusCode> {
+        let (expected, expires, attempts) = self.offer.as_mut().ok_or(StatusCode::GONE)?;
+        if Instant::now() >= *expires {
+            self.offer = None;
+            return Err(StatusCode::GONE);
+        }
+        if *attempts == 0 {
+            return Err(StatusCode::TOO_MANY_REQUESTS);
+        }
+        if expected != code {
+            *attempts -= 1;
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+        let token = random_token().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        self.offer = None;
+        self.device = Some((token.clone(), Instant::now() + DEVICE_TTL));
+        Ok(token)
+    }
+
+    pub(super) fn authorized(&self, token: &str) -> bool {
+        self.device
+            .as_ref()
+            .is_some_and(|(current, expires)| Instant::now() < *expires && current == token)
+    }
+}
+
+#[derive(Deserialize)]
+struct Code {
+    code: String,
+}
+
+async fn pair(State(state): State<Arc<Workbench>>, Json(code): Json<Code>) -> Response {
+    match state.pairing.lock().unwrap().accept(&code.code) {
+        Ok(token) => (
+            StatusCode::NO_CONTENT,
+            [(
+                header::SET_COOKIE,
+                format!(
+                    "pis_device={token}; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age={}",
+                    DEVICE_TTL.as_secs()
+                ),
+            )],
+        )
+            .into_response(),
+        Err(status) => (
+            status,
+            match status {
+                StatusCode::GONE => "配对码已使用或过期，请回到电脑按 Ctrl+K 生成新的配对码。",
+                StatusCode::TOO_MANY_REQUESTS => {
+                    "尝试次数已用完，请回到电脑按 Ctrl+K 生成新的配对码。"
+                }
+                StatusCode::UNAUTHORIZED => "配对码不正确。",
+                _ => "暂时无法完成配对。",
+            },
+        )
+            .into_response(),
+    }
+}
+
+struct Workbench {
+    manager: tmux::Manager,
+    hub: Arc<Hub>,
+    root: PathBuf,
+    pairing: Arc<Mutex<Pairing>>,
+    history: Mutex<History>,
+}
+
+#[derive(Default)]
+struct History {
+    discovery: Discovery,
+    known: HashMap<PathBuf, Session>,
+    ids: HashMap<String, PathBuf>,
+    hash: RandomState,
+    scanned: Option<Instant>,
+    recent: Vec<FileKey>,
+}
+
+#[derive(Serialize)]
+struct Directory {
+    id: String,
+    path: String,
+}
+
+#[derive(Serialize)]
+struct Listing {
+    live: Vec<Row>,
+    history: Vec<Row>,
+    directories: Vec<Directory>,
+}
+
+#[derive(Serialize)]
+struct Row {
+    id: String,
+    title: String,
+    directory: String,
+    updated: u64,
+    bridge: Option<u64>,
+    busy: bool,
+}
+
+fn timestamp(time: SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .try_into()
+        .unwrap_or(u64::MAX)
+}
+
+impl Workbench {
+    fn listing(&self) -> io::Result<Listing> {
+        let active = self.manager.running()?;
+        let running_paths = active
+            .iter()
+            .filter(|(path, _)| !path.as_os_str().is_empty())
+            .flat_map(|(path, _)| {
+                Some(path.clone())
+                    .into_iter()
+                    .chain(path.canonicalize().ok())
+            })
+            .collect::<HashSet<_>>();
+        let mut live = {
+            let connected = self.hub.windows.lock().unwrap();
+            active
+                .iter()
+                .map(|(_, window)| {
+                    let peer = connected.iter().find(|(_, (s, _))| s.window == window.id);
+                    Row {
+                        id: window.id.clone(),
+                        title: peer
+                            .map(|(_, (s, _))| s.title.clone())
+                            .or_else(|| (!window.title.is_empty()).then(|| window.title.clone()))
+                            .unwrap_or_else(|| "未命名会话".into()),
+                        directory: window.cwd.display().to_string(),
+                        updated: peer
+                            .map_or(0, |(_, (s, _))| s.updated)
+                            .max(window.entered.try_into().unwrap_or(u64::MAX)),
+                        bridge: peer.map(|(id, _)| *id),
+                        busy: window.state == tmux::WindowState::Working
+                            || peer.is_some_and(|(_, (s, _))| s.status != "idle"),
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        live.sort_by_key(|item| std::cmp::Reverse(item.updated));
+        let mut history = self.history.lock().unwrap();
+        if history
+            .scanned
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
+        {
+            history.recent = history
+                .discovery
+                .files(&self.root, &HashSet::new())
+                .into_iter()
+                .take(180)
+                .collect();
+            history.scanned = Some(Instant::now());
+            let current = history
+                .recent
+                .iter()
+                .map(|f| f.path.clone())
+                .collect::<HashSet<_>>();
+            history.known.retain(|key, _| current.contains(key));
+            history.ids.retain(|_, key| current.contains(key));
+        }
+        let mut directories = self
+            .manager
+            .directory()
+            .ok()
+            .into_iter()
+            .chain(active.iter().map(|(_, w)| w.cwd.clone()))
+            .filter_map(valid_directory)
+            .collect::<BTreeSet<_>>();
+        let mut archived = Vec::new();
+        for file in history.recent.clone() {
+            if running_paths.contains(&file.path)
+                || (!running_paths.is_empty()
+                    && file
+                        .path
+                        .canonicalize()
+                        .is_ok_and(|path| running_paths.contains(&path)))
+            {
+                continue;
+            }
+            if history
+                .known
+                .get(&file.path)
+                .is_none_or(|entry| entry.file != file)
+            {
+                let Some(session) = session::metadata(file.clone()) else {
+                    continue;
+                };
+                history.known.insert(file.path.clone(), session);
+            }
+            let id = format!("{:016x}", history.hash.hash_one(&file.path));
+            let s = &history.known[&file.path];
+            if let Some(cwd) = valid_directory(s.cwd.clone()) {
+                directories.insert(cwd);
+            }
+            archived.push(Row {
+                id: id.clone(),
+                title: s.title.clone(),
+                directory: s.cwd.display().to_string(),
+                updated: timestamp(s.file.modified),
+                bridge: None,
+                busy: false,
+            });
+            history.ids.insert(id, file.path);
+            if archived.len() == 60 {
+                break;
+            }
+        }
+        let directories = directories
+            .into_iter()
+            .map(|cwd| Directory {
+                id: directory_id(&history.hash, &cwd),
+                path: cwd.display().to_string(),
+            })
+            .collect();
+        Ok(Listing {
+            live,
+            history: archived,
+            directories,
+        })
+    }
+
+    fn archived_session(&self, id: &str) -> Option<Session> {
+        let file = self.history.lock().unwrap().ids.get(id)?.clone();
+        let root = self.root.canonicalize().ok()?;
+        let path = file.canonicalize().ok()?;
+        if !path.starts_with(&root) {
+            return None;
+        }
+        session::metadata(FileKey::read(path).ok()?)
+    }
+
+    fn archived(&self, id: &str) -> Option<(Session, Vec<Item>)> {
+        let session = self.archived_session(id)?;
+        let mut items = std::collections::VecDeque::new();
+        session::visit_recent_messages(&session.file.path, |message| {
+            project_history(&mut items, message)
+        })
+        .ok()?;
+        Some((session, items.into()))
+    }
+}
+
+fn clip(text: &str, max: usize) -> String {
+    let mut chars = text.chars();
+    let mut result: String = chars.by_ref().take(max).collect();
+    if chars.next().is_some() {
+        result.push('…');
+    }
+    result
+}
+
+fn project_history(items: &mut std::collections::VecDeque<Item>, message: &serde_json::Value) {
+    let role = message["role"].as_str().unwrap_or_default();
+    let mut push = |item| {
+        items.push_back(item);
+        if items.len() > 40 {
+            items.pop_front();
+        }
+    };
+    if matches!(role, "user" | "assistant") {
+        let text = visible_text(&message["content"], 4000);
+        if !text.is_empty() {
+            push(Item {
+                kind: role.into(),
+                text,
+                tool: None,
+            });
+        }
+        if role == "assistant" {
+            for block in message["content"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|b| b["type"] == "toolCall")
+            {
+                let Some(id) = block["id"].as_str() else {
+                    continue;
+                };
+                push(Item {
+                    kind: "tool".into(),
+                    text: String::new(),
+                    tool: Some(Tool {
+                        id: id.into(),
+                        name: clip(block["name"].as_str().unwrap_or("tool"), 80),
+                        args: clip(
+                            &serde_json::to_string_pretty(&block["arguments"]).unwrap_or_default(),
+                            2000,
+                        ),
+                        progress: String::new(),
+                        state: "unfinished".into(),
+                    }),
+                });
+            }
+        }
+    } else if role == "toolResult"
+        && let Some(id) = message["toolCallId"].as_str()
+    {
+        if let Some((item, tool)) = items.iter_mut().rev().find_map(|item| {
+            let tool = item.tool.as_mut().filter(|tool| tool.id == id)?;
+            Some((&mut item.text, tool))
+        }) {
+            *item = visible_text(&message["content"], 3000);
+            tool.state = if message["isError"] == true {
+                "failed"
+            } else {
+                "done"
+            }
+            .into();
+        }
+    }
+}
+
+fn visible_text(content: &serde_json::Value, max: usize) -> String {
+    if let Some(text) = content.as_str() {
+        return clip(text, max);
+    }
+    let mut text = String::new();
+    for block in content
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|b| b["type"] == "text")
+    {
+        if let Some(part) = block["text"].as_str().filter(|s| !s.is_empty()) {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(&clip(part, max));
+            if text.len() > max * 4 {
+                break;
+            }
+        }
+    }
+    clip(&text, max)
+}
+
+fn valid_directory(cwd: PathBuf) -> Option<PathBuf> {
+    if !cwd.is_absolute() {
+        return None;
+    }
+    let path = cwd.canonicalize().ok()?;
+    (path.is_dir() && path.to_str().is_some()).then_some(path)
+}
+
+fn directory_id(hash: &RandomState, path: &Path) -> String {
+    format!("{:016x}", hash.hash_one(path))
+}
+
+async fn workbench(State(state): State<Arc<Workbench>>) -> Result<Json<Listing>, Rejected> {
+    blocking(move || state.listing().map_err(io_rejected))
+        .await
+        .map(Json)
+}
+
+async fn history(
+    State(state): State<Arc<Workbench>>,
+    RoutePath(id): RoutePath<String>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let (session, items) = tokio::task::spawn_blocking(move || state.archived(&id))
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    Ok(Json(
+        json!({"title":session.title,"directory":session.cwd,"items":items}),
+    ))
+}
+
+fn io_rejected(error: io::Error) -> Rejected {
+    let status = match error.kind() {
+        io::ErrorKind::NotFound => StatusCode::NOT_FOUND,
+        io::ErrorKind::WouldBlock | io::ErrorKind::InvalidData => StatusCode::CONFLICT,
+        _ => StatusCode::SERVICE_UNAVAILABLE,
+    };
+    reject(status, error.to_string())
+}
+
+async fn blocking<T: Send + 'static>(
+    job: impl FnOnce() -> Result<T, Rejected> + Send + 'static,
+) -> Result<T, Rejected> {
+    tokio::task::spawn_blocking(job)
+        .await
+        .map_err(|_| reject(StatusCode::INTERNAL_SERVER_ERROR, "操作失败。"))?
+}
+
+fn missing() -> Rejected {
+    reject(StatusCode::NOT_FOUND, "会话已不存在，请刷新列表。")
+}
+
+fn name(input: String) -> Result<String, Rejected> {
+    let value = input.trim();
+    if value.is_empty() || value.chars().count() > 80 || value.chars().any(char::is_control) {
+        return Err(reject(
+            StatusCode::BAD_REQUEST,
+            "请填写 1–80 个字符的会话名。",
+        ));
+    }
+    Ok(value.into())
+}
+
+#[derive(Deserialize)]
+struct Create {
+    directory: String,
+}
+
+async fn create(
+    State(state): State<Arc<Workbench>>,
+    Json(input): Json<Create>,
+) -> Result<Json<serde_json::Value>, Rejected> {
+    let id = blocking(move || {
+        let cwd = state
+            .listing()
+            .map_err(io_rejected)?
+            .directories
+            .into_iter()
+            .find(|entry| entry.id == input.directory)
+            .map(|entry| PathBuf::from(entry.path))
+            .ok_or_else(|| reject(StatusCode::BAD_REQUEST, "请选择电脑提供的工作目录。"))?;
+        if !cwd.is_dir() {
+            return Err(reject(StatusCode::CONFLICT, "工作目录已不可用。"));
+        }
+        state
+            .manager
+            .open(&state.root, None, Some(&cwd), false, |_| Ok(false))
+            .map_err(io_rejected)
+    })
+    .await?;
+    Ok(Json(json!({"id":id})))
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+enum LiveAction {
+    Rename { name: String },
+    Close { interrupt: bool },
+}
+
+async fn live_action(
+    State(state): State<Arc<Workbench>>,
+    RoutePath(id): RoutePath<String>,
+    Json(action): Json<LiveAction>,
+) -> Result<StatusCode, Rejected> {
+    match action {
+        LiveAction::Rename { name: input } => {
+            let name = name(input)?;
+            let peer = state
+                .hub
+                .windows
+                .lock()
+                .unwrap()
+                .iter()
+                .rev()
+                .find(|(_, (s, _))| s.window == id)
+                .map(|(bridge, (s, _))| (*bridge, s.session.clone()));
+            let (bridge, session) =
+                peer.ok_or_else(|| reject(StatusCode::CONFLICT, "窗口尚未接入，无法改名。"))?;
+            perform(&state.hub, bridge, session, Operation::Rename { name }).await?;
+        }
+        LiveAction::Close { interrupt } => {
+            blocking(move || {
+                let _lock = state.manager.file_action_lock().map_err(io_rejected)?;
+                let (_, window) = state
+                    .manager
+                    .running()
+                    .map_err(io_rejected)?
+                    .into_iter()
+                    .find(|(_, w)| w.id == id)
+                    .ok_or_else(missing)?;
+                let connected = state.hub.windows.lock().unwrap();
+                let busy = window.state == tmux::WindowState::Working
+                    || connected
+                        .values()
+                        .any(|(s, _)| s.window == id && s.status != "idle");
+                if busy && !interrupt {
+                    return Err(reject(
+                        StatusCode::CONFLICT,
+                        "Pi 正在处理消息，请确认中断本轮。",
+                    ));
+                }
+                drop(connected);
+                state.manager.close(&window.id).map_err(io_rejected)?;
+                state.history.lock().unwrap().scanned = None;
+                Ok(())
+            })
+            .await?
+        }
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+enum HistoryAction {
+    Rename { name: String },
+    Delete,
+}
+
+async fn history_action(
+    State(state): State<Arc<Workbench>>,
+    RoutePath(id): RoutePath<String>,
+    Json(action): Json<HistoryAction>,
+) -> Result<StatusCode, Rejected> {
+    blocking(move || {
+        let session = state.archived_session(&id).ok_or_else(missing)?;
+        state
+            .manager
+            .with_history(std::slice::from_ref(&session), || match action {
+                HistoryAction::Rename { name: input } => {
+                    let name = name(input)
+                        .map_err(|(_, msg)| io::Error::new(io::ErrorKind::InvalidData, msg))?;
+                    Pi {
+                        session_dir: Some(state.root.clone()),
+                    }
+                    .rename_result(&session, &name)
+                }
+                HistoryAction::Delete => ops::trash_session(&session),
+            })
+            .map_err(io_rejected)?;
+        state.history.lock().unwrap().scanned = None;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct Resume {
+    text: String,
+}
+
+async fn resume_prompt(
+    State(state): State<Arc<Workbench>>,
+    RoutePath(id): RoutePath<String>,
+    Json(input): Json<Resume>,
+) -> Result<Json<serde_json::Value>, Rejected> {
+    let text = prompt_text(&input.text)?;
+    let workbench = state.clone();
+    let (id, path) = blocking(move || {
+        let session = workbench.archived_session(&id).ok_or_else(missing)?;
+        let window = workbench
+            .manager
+            .open(&workbench.root, Some(&session), None, true, |_| Ok(false))
+            .map_err(io_rejected)?;
+        Ok((window, session.file.path))
+    })
+    .await?;
+    let (bridge, session) = tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let peer = state
+                .hub
+                .windows
+                .lock()
+                .unwrap()
+                .iter()
+                .rev()
+                .find(|(_, (s, _))| {
+                    s.window == id
+                        && s.file.as_ref().is_some_and(|file| {
+                            file == &path || file.canonicalize().as_ref().ok() == Some(&path)
+                        })
+                })
+                .map(|(bridge, (s, _))| (*bridge, s.session.clone()));
+            if let Some(peer) = peer {
+                break peer;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .map_err(|_| {
+        reject(
+            StatusCode::GATEWAY_TIMEOUT,
+            "已尝试恢复会话，但 Pi 未接入，消息未提交。请在运行中列表检查窗口。",
+        )
+    })?;
+    perform(
+        &state.hub,
+        bridge,
+        session,
+        Operation::Prompt {
+            text,
+            file: Some(path),
+        },
+    )
+    .await?;
+    Ok(Json(json!({"id":id,"bridge":bridge})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explicit_port_never_falls_back_when_occupied() {
+        let listener = bind_http(Ipv4Addr::LOCALHOST, Some(0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert_eq!(
+            bind_http(Ipv4Addr::LOCALHOST, Some(port))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::AddrInUse
+        );
+    }
+
+    #[test]
+    fn code_is_one_use_and_wrong_attempts_lock_it() {
+        let mut pairing = Pairing::default();
+        let code = pairing.issue().unwrap();
+        assert_eq!(code.len(), 6);
+        for _ in 0..5 {
+            assert_eq!(
+                pairing.accept("wrong").unwrap_err(),
+                StatusCode::UNAUTHORIZED
+            );
+        }
+        assert_eq!(
+            pairing.accept(&code).unwrap_err(),
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        let code = pairing.issue().unwrap();
+        let token = pairing.accept(&code).unwrap();
+        assert!(pairing.authorized(&token));
+        assert_eq!(pairing.accept(&code).unwrap_err(), StatusCode::GONE);
+        let code = pairing.issue().unwrap();
+        let new_token = pairing.accept(&code).unwrap();
+        assert!(!pairing.authorized(&token));
+        assert!(pairing.authorized(&new_token));
+    }
+}

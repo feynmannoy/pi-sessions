@@ -4,6 +4,8 @@ mod popup;
 mod session;
 mod tmux;
 mod ui;
+#[cfg(unix)]
+mod web;
 mod worker;
 
 use crate::{
@@ -25,7 +27,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const KEYS: &str = "Keys: j/k Move · gg/G First/last loaded · Ctrl+U/D Half page · PgUp/PgDn Preview\n      Enter/o/l Open or activate Load more · a New · r Rename · Space Mark · d Trash · q/Esc Quit";
+const KEYS: &str = "Keys: j/k Move · gg/G First/last loaded · Ctrl+U/D Half page · PgUp/PgDn Preview\n      Enter/o/l Open or activate Load more · a New · r Rename · Space Mark · d Trash · q/Esc Quit\n      Ctrl+K Web pairing";
 
 enum Action {
     Quit,
@@ -62,6 +64,8 @@ enum Dialog {
     },
     Rename(String),
     Trash(Vec<Session>),
+    #[cfg(unix)]
+    Pairing(web::PairingInfo),
 }
 
 struct LiveWindow {
@@ -614,6 +618,7 @@ impl App {
         windows: &mut HashMap<Model, u64>,
         pi: &Pi,
         manager: &tmux::Manager,
+        #[cfg(unix)] mut lan: Option<&mut Option<web::LanBridge>>,
     ) -> io::Result<Action> {
         let mut dirty = true;
         let started = Instant::now();
@@ -684,6 +689,32 @@ impl App {
                 }
                 continue;
             }
+            #[cfg(unix)]
+            if fits
+                && key.code == KeyCode::Char('k')
+                && key.modifiers == KeyModifiers::CONTROL
+                && (self.dialog.is_none() || matches!(self.dialog, Some(Dialog::Pairing(_))))
+                && let Some(lan) = lan.as_deref_mut()
+            {
+                let result = (|| -> io::Result<_> {
+                    if lan.is_none() {
+                        let root = pi
+                            .session_dir
+                            .as_deref()
+                            .ok_or_else(|| io::Error::other("missing session directory"))?;
+                        *lan = Some(web::LanBridge::start(manager, root)?);
+                    }
+                    lan.as_ref().unwrap().code()
+                })();
+                match result {
+                    Ok(info) => self.dialog = Some(Dialog::Pairing(info)),
+                    Err(error) => {
+                        self.dialog = None;
+                        self.status = format!("Web pairing: {error}");
+                    }
+                }
+                continue;
+            }
             let page = size.height.saturating_sub(5);
             if key.code != KeyCode::Char('g') {
                 self.pending_g = false;
@@ -731,8 +762,11 @@ impl App {
                             if matches!(key.code, KeyCode::Enter | KeyCode::Char('y' | 'Y')) =>
                         {
                             let targets = std::mem::take(targets);
+                            let manager = manager.web_manager();
                             self.mutate("Moving to Trash…", move || Mutation {
-                                status: ops::trash(&targets),
+                                status: manager
+                                    .with_history(&targets, || Ok(ops::trash(&targets)))
+                                    .unwrap_or_else(|error| error.to_string()),
                                 updated: None,
                                 removed: targets
                                     .into_iter()
@@ -741,13 +775,29 @@ impl App {
                                     .collect(),
                             });
                         }
+                        #[cfg(unix)]
+                        Dialog::Pairing(_) => {
+                            if key.code == KeyCode::Char('s') && key.modifiers.is_empty() {
+                                if let Some(lan) = lan.as_deref_mut() {
+                                    *lan = None;
+                                }
+                                self.dialog = None;
+                                self.status =
+                                    "Web service stopped; Pi windows are still running.".into();
+                            }
+                        }
                         Dialog::Rename(name) => match key.code {
                             KeyCode::Enter if !name.trim().is_empty() => {
                                 let name = name.trim().to_owned();
                                 if let Some(session) = self.current().cloned() {
                                     let pi = pi.clone();
+                                    let manager = manager.web_manager();
                                     self.mutate("Renaming…", move || {
-                                        let status = pi.rename(&session, &name);
+                                        let status = manager
+                                            .with_history(std::slice::from_ref(&session), || {
+                                                Ok(pi.rename(&session, &name))
+                                            })
+                                            .unwrap_or_else(|error| error.to_string());
                                         let updated = FileKey::read(session.file.path.clone())
                                             .ok()
                                             .filter(|file| file != &session.file)
@@ -1034,18 +1084,33 @@ fn run(program: &str) -> io::Result<()> {
         }
         return result;
     }
+    #[cfg(unix)]
+    if args.next_if(|arg| arg == "--web-url").is_some() {
+        println!("{}", tmux::web_url()?);
+        return Ok(());
+    }
     let mut overridden = None;
+    let mut web_port = None;
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--help" | "-h") => {
                 println!(
-                    "Browse and resume saved Pi sessions.\n\nUsage: {program} [--session-dir DIR]\n\n{KEYS}"
+                    "Browse and resume saved Pi sessions.\n\nUsage: {program} [--session-dir DIR] [--web PORT]\n       {program} --web-url\n\n{KEYS}"
                 );
                 return Ok(());
             }
             Some("--version" | "-V") => {
                 println!("{program} {}", env!("CARGO_PKG_VERSION"));
                 return Ok(());
+            }
+            Some("--web") if cfg!(unix) && web_port.is_none() => {
+                web_port = Some(
+                    args.next()
+                        .and_then(|arg| arg.to_str()?.parse::<u16>().ok())
+                        .ok_or_else(|| {
+                            io::Error::other("--web requires a port number (0 for automatic)")
+                        })?,
+                );
             }
             Some("--session-dir") if overridden.is_none() => {
                 overridden = Some(
@@ -1066,7 +1131,13 @@ fn run(program: &str) -> io::Result<()> {
         return Err(io::Error::other("run in a terminal"));
     }
     let root = std::path::absolute(ops::session_root(overridden.as_deref()))?;
-    tmux::enter(&root, overridden.is_some())
+    #[cfg(unix)]
+    let bridge = web_port.map(web::Bridge::start).transpose()?;
+    #[cfg(unix)]
+    let socket = bridge.as_ref().map(web::Bridge::socket);
+    #[cfg(not(unix))]
+    let socket = None;
+    tmux::enter(&root, overridden.is_some(), socket)
 }
 
 fn spinner_frame(tick: usize) -> char {
@@ -1091,6 +1162,8 @@ fn browse(terminal: &mut DefaultTerminal, root: PathBuf, manager: tmux::Manager)
     let mut revealed = HashSet::new();
     let mut marked = HashSet::new();
     let mut status = String::new();
+    #[cfg(unix)]
+    let mut lan = None;
     loop {
         let index = Index::new(
             root.clone(),
@@ -1108,7 +1181,15 @@ fn browse(terminal: &mut DefaultTerminal, root: PathBuf, manager: tmux::Manager)
         app.status = status;
         app.marked = marked;
         app.rebuild_rows();
-        let action = app.run(terminal, &catalogue, &mut windows, &pi, &manager)?;
+        let action = app.run(
+            terminal,
+            &catalogue,
+            &mut windows,
+            &pi,
+            &manager,
+            #[cfg(unix)]
+            Some(&mut lan),
+        )?;
         restore = app.selection();
         if let Some(path) = &snapshot {
             let _ = popup::save_snapshot(path, &app.sessions);

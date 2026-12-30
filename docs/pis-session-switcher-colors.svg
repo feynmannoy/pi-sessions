@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="736" viewBox="0 0 1000 736" role="img" aria-labelledby="title desc">
+  <title id="title">pis · 会话切换器配色对比</title>
+  <desc id="desc">左边是仅弹窗采用的橄榄绿配色，右边是延续外层管理器的石墨灰配色。两案都用琥珀色表示等待，薄荷绿色表示回复完成。下方外层管理器的配色保持不变。</desc>
+  <style>
+    text{fill:#e2e9ee;font:12px Menlo,Consolas,"PingFang SC",monospace}
+    .page-title{font:700 23px system-ui,"PingFang SC",sans-serif}
+    .heading{font:650 15px system-ui,"PingFang SC",sans-serif}
+    .note{fill:#a7b2bf;font:12px system-ui,"PingFang SC",sans-serif}
+    .label{fill:#a7b2bf;font:11px system-ui,"PingFang SC",sans-serif}
+    .strong{font-weight:700}.quiet{fill:#a7b2bf}.wait{fill:#f4d69c}.done{fill:#a8d8c9}
+    .surface{fill:var(--surface);stroke:var(--border)}.preview{fill:var(--preview)}
+    .selection{fill:var(--selection)}.accent{fill:var(--accent)}
+    .secondary{fill:var(--secondary)}.body{fill:var(--body)}
+    .edge{fill:none;stroke:var(--border)}.rule{fill:none;stroke:var(--rule)}
+    .olive{--surface:#222c23;--preview:#19231b;--selection:#3b4932;--accent:#deeeab;--body:#e6ece1;--secondary:#afbdab;--border:#697a69;--rule:#485649}
+    .graphite{--surface:#1c222a;--preview:#15191f;--selection:#302921;--accent:#f1d398;--body:#e2e9ee;--secondary:#a7b2bf;--border:#5c6773;--rule:#48535f}
+  </style>
+  <defs>
+    <g id="switcher">
+      <rect width="464" height="232" rx="8" class="surface"/>
+      <text x="15" y="24" class="accent strong">Switch session</text>
+      <path d="M0 36.5H464" class="rule"/>
+      <rect x="13.5" y="47.5" width="437" height="29" rx="4" class="edge"/>
+      <text x="24" y="66" class="secondary"><tspan class="accent">/</tspan> Search sessions by title…</text>
+      <rect x="232" y="87" width="231" height="106" class="preview"/>
+      <path d="M232.5 87V193 M0 193.5H464" class="rule"/>
+      <rect x="9" y="91" width="214" height="30" rx="3" class="selection"/>
+      <text x="18" y="110" class="accent strong">›</text>
+      <text x="34" y="110" class="wait">◐</text>
+      <text x="49" y="110" class="body">Fix streaming reconnect</text>
+      <text x="34" y="139" class="done">✓</text>
+      <text x="49" y="139" class="body">Add OAuth callback</text>
+      <text x="49" y="169" class="body">Fix flaky tests</text>
+      <text x="218" y="169" text-anchor="end" class="secondary">current</text>
+      <text x="246" y="110" class="accent strong">Fix streaming reconnect</text>
+      <text x="246" y="132" class="secondary">~/work/api</text>
+      <text x="246" y="157" class="secondary">Last message</text>
+      <text x="246" y="178" class="body">“Retry works locally.”</text>
+      <text x="15" y="217" class="secondary">/ Search · j/k Browse · Enter Switch · Esc Close</text>
+      <text x="0" y="264" class="label">切换加载时的单行底栏</text>
+      <rect y="274" width="464" height="33" rx="4" class="surface"/>
+      <text x="15" y="295"><tspan class="wait">◐ Opening session…</tspan><tspan class="secondary"> · Esc Cancel</tspan></text>
+      <g transform="translate(0 328)">
+        <rect width="16" height="16" rx="2" class="surface"/><text x="24" y="12" class="label">弹窗底色</text>
+        <rect x="111" width="16" height="16" rx="2" class="preview" stroke="var(--rule)"/><text x="135" y="12" class="label">预览底色</text>
+        <rect x="222" width="16" height="16" rx="2" class="selection" stroke="var(--rule)"/><text x="246" y="12" class="label">选中底色</text>
+        <rect x="333" width="16" height="16" rx="2" style="fill:var(--accent)"/><text x="357" y="12" class="label">焦点文字</text>
+      </g>
+    </g>
+  </defs>
+  <rect width="1000" height="736" fill="#101419"/>
+  <text x="24" y="42" class="page-title">会话切换器 · 配色对比</text>
+  <text x="24" y="69" class="note">只比较 Ctrl+s 弹窗；布局和键位相同。两案均保留琥珀色等待、薄荷绿完成。</text>
+  <text x="24" y="111" class="heading">A  橄榄绿</text>
+  <text x="488" y="111" class="note" text-anchor="end">推荐 · 接近参考截图</text>
+  <text x="512" y="111" class="heading">B  石墨灰</text>
+  <text x="976" y="111" class="note" text-anchor="end">延续现有管理器</text>
+  <use href="#switcher" x="24" y="125" class="olive"/>
+  <use href="#switcher" x="512" y="125" class="graphite"/>
+
+  <path d="M24 497.5H976" stroke="#35404b"/>
+  <text x="24" y="524" class="heading">外层会话管理器 · 两案相同</text>
+  <text x="976" y="524" class="note" text-anchor="end">只调整左 40% / 右 60%，不改原配色</text>
+  <rect x="24.5" y="538.5" width="951" height="174" rx="6" fill="#15191f" stroke="#414b57"/>
+  <path d="M25 570.5H975 M405 571V682 M25 682.5H975" stroke="#56616d"/>
+  <text x="42" y="560" class="strong">Pi sessions</text>
+  <text x="426" y="560"><tspan class="strong">Preview / </tspan><tspan class="done">• </tspan><tspan class="quiet">api</tspan></text>
+  <text x="42" y="593" class="done strong">Running · 2</text>
+  <rect x="34" y="602" width="361" height="35" fill="#302921"/>
+  <text x="42" y="616" fill="#f1d398" style="fill:#f1d398" class="strong">› ◐ Fix streaming reconnect</text>
+  <text x="72" y="632" class="quiet">~/work/api</text>
+  <text x="58" y="657"><tspan class="done">✓</tspan> Add OAuth callback</text>
+  <rect x="426.5" y="585.5" width="529" height="37" rx="2" fill="none" stroke="#56616d"/>
+  <text x="441" y="608"><tspan class="wait strong">You</tspan><tspan dx="16">Can you check reconnect after a dropped stream?</tspan></text>
+  <rect x="426.5" y="630.5" width="529" height="37" rx="2" fill="none" stroke="#56616d"/>
+  <text x="441" y="653"><tspan class="done strong">Pi</tspan><tspan dx="23">Retry works locally. Need a regression test.</tspan></text>
+  <text x="42" y="701" class="quiet">j/k Move · Enter Open · a New · r Rename · d Close/Trash</text>
+  <text x="956" y="701" text-anchor="end" class="done">1 / 3+</text>
+</svg>

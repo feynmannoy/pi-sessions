@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="750" viewBox="0 0 1000 750" role="img" aria-labelledby="title desc">
+  <title id="title">pis · 会话切换器与 4:6 管理器</title>
+  <desc id="desc">上方展示 Pi 内会话切换器的浏览与加载状态。下方展示外层管理器左侧百分之四十、右侧百分之六十的布局。</desc>
+  <style>
+    text{font:12px Menlo,Consolas,"PingFang SC",monospace;fill:#e2e9ee}
+    .label{font:650 15px system-ui,"PingFang SC",sans-serif}
+    .note{font:12px system-ui,"PingFang SC",sans-serif;fill:#a7b2bf}
+    .muted{fill:#a7b2bf}.soft{fill:#afbdab}.lime{fill:#deeeab;font-weight:700}
+    .amber{fill:#f4d69c}.mint{fill:#a8d8c9}.strong{font-weight:700}
+    .rule{fill:none;stroke:#485649}.manager-rule{fill:none;stroke:#56616d}
+  </style>
+  <rect width="1000" height="750" fill="#101419"/>
+  <text x="24" y="33" class="label">01  Pi 内 · Ctrl+s 浏览</text>
+  <text x="536" y="33" class="label">02  Pi 内 · 打开历史会话</text>
+  <rect x="24.5" y="49.5" width="483" height="285" rx="6" fill="#111911" stroke="#354237"/>
+  <rect x="536.5" y="49.5" width="439" height="285" rx="6" fill="#111911" stroke="#354237"/>
+  <g opacity=".55">
+    <text x="37" y="73" class="soft">pi · ~/work/runner</text>
+    <text x="37" y="319" class="soft">you &gt; ▋</text>
+    <text x="549" y="73" class="soft">pi · ~/work/runner</text>
+    <text x="549" y="319" class="soft">you &gt; ▋</text>
+  </g>
+  <g transform="translate(41 77)">
+    <rect width="450" height="230" rx="9" fill="#222c23" stroke="#697a69"/>
+    <text x="13" y="23" class="lime">Switch session</text>
+    <path d="M0 34.5H450" class="rule"/>
+    <rect x="12.5" y="45.5" width="425" height="30" rx="4" fill="none" stroke="#697b64"/>
+    <text x="22" y="65" class="soft"><tspan class="lime">/</tspan> Search sessions by title…</text>
+    <rect x="225" y="84" width="224" height="112" fill="#19231b"/>
+    <path d="M225.5 84V196 M0 196.5H450" class="rule"/>
+    <rect x="8.5" y="88.5" width="208" height="29" rx="4" fill="#3b4932" stroke="#768863"/>
+    <text x="15" y="107"><tspan class="lime">›</tspan> <tspan class="amber">◐</tspan> Fix streaming reconnect</text>
+    <text x="29" y="135"><tspan class="mint">✓</tspan> Add OAuth callback</text>
+    <text x="44" y="158">Refactor CLI flags</text>
+    <text x="44" y="181">Fix flaky tests</text>
+    <text x="211" y="181" class="lime" text-anchor="end">current</text>
+    <text x="237" y="107" class="lime">Fix streaming reconnect</text>
+    <text x="237" y="128" class="soft">~/work/api</text>
+    <text x="237" y="153" class="soft">Last message</text>
+    <text x="237" y="173">“Retry works locally.”</text>
+    <text x="13" y="218" class="soft">/ Search · j/k Browse · Enter Switch · Esc Close</text>
+  </g>
+  <g transform="translate(562 77)">
+    <rect width="387" height="230" rx="9" fill="#222c23" stroke="#697a69"/>
+    <text x="13" y="23" class="lime">Switch session</text>
+    <path d="M0 34.5H387" class="rule"/>
+    <rect x="12.5" y="45.5" width="362" height="30" rx="4" fill="none" stroke="#697b64"/>
+    <text x="22" y="65" class="soft"><tspan class="lime">/</tspan> Search sessions by title…</text>
+    <rect x="193" y="84" width="193" height="112" fill="#19231b"/>
+    <path d="M193.5 84V196 M0 196.5H387" class="rule"/>
+    <text x="29" y="107"><tspan class="amber">◐</tspan> Fix streaming…</text>
+    <text x="29" y="135"><tspan class="mint">✓</tspan> Add OAuth callback</text>
+    <rect x="8.5" y="141.5" width="176" height="25" rx="4" fill="#3b4932" stroke="#768863"/>
+    <text x="15" y="158"><tspan class="lime">›</tspan>   Refactor CLI flags</text>
+    <text x="44" y="181">Fix flaky…</text>
+    <text x="181" y="181" class="lime" text-anchor="end">current</text>
+    <text x="205" y="107" class="lime">Refactor CLI flags</text>
+    <text x="205" y="128" class="soft">~/work/cli</text>
+    <text x="205" y="153" class="soft">Last message</text>
+    <text x="205" y="173">“Tests are passing.”</text>
+    <text x="13" y="218"><tspan class="amber">◐ Opening session…</tspan><tspan class="soft"> · Esc Cancel</tspan></text>
+  </g>
+  <text x="24" y="359" class="note">◐ 正在回复　✓ 回复完成　current 当前会话</text>
+  <text x="536" y="359" class="note">只更新底栏；Pi 首屏就绪后直接切换。</text>
+  <text x="24" y="384" class="note">底栏宽度不足时，逐项隐藏按键提示：</text>
+  <rect x="259.5" y="366.5" width="289" height="26" rx="4" fill="#222c23" stroke="#485649"/>
+  <text x="270" y="384" class="soft">/ Search · Enter Switch · Esc Close</text>
+  <text x="560" y="384" class="muted">→</text>
+  <rect x="579.5" y="366.5" width="200" height="26" rx="4" fill="#222c23" stroke="#485649"/>
+  <text x="590" y="384" class="soft">Enter Switch · Esc Close</text>
+  <text x="791" y="384" class="muted">→</text>
+  <rect x="811.5" y="366.5" width="91" height="26" rx="4" fill="#222c23" stroke="#485649"/>
+  <text x="822" y="384" class="soft">Esc Close</text>
+
+  <text x="24" y="441" class="label">03  外层 · 会话管理器</text>
+  <text x="976" y="441" class="note" text-anchor="end">左 40% 会话列表 / 右 60% 对话预览</text>
+  <rect x="24.5" y="455.5" width="951" height="270" rx="6" fill="#15191f" stroke="#414b57"/>
+  <path d="M25 485.5H975 M405 486V696 M25 696.5H975" class="manager-rule"/>
+  <text x="42" y="475" class="strong">Pi sessions</text>
+  <text x="426" y="475"><tspan class="strong">Preview / </tspan><tspan class="mint">• </tspan><tspan class="muted">api</tspan></text>
+  <text x="42" y="507" class="mint strong">Running · 2</text>
+  <rect x="34" y="514" width="361" height="39" fill="#302921"/>
+  <text x="42" y="530" class="amber strong">› ◐ Fix streaming reconnect</text>
+  <text x="72" y="546" class="muted">~/work/api</text>
+  <text x="57" y="574"><tspan class="mint">✓ </tspan>Add OAuth callback</text>
+  <text x="72" y="590" class="muted">~/work/auth</text>
+  <text x="42" y="618" class="muted strong">Last 24 hours</text>
+  <text x="72" y="641">Refactor CLI flags</text>
+  <text x="72" y="657" class="muted">~/work/cli</text>
+  <text x="72" y="680" class="amber">Load more</text>
+  <rect x="426.5" y="500.5" width="529" height="61" rx="2" class="manager-rule"/>
+  <text x="441" y="523" class="strong amber">You</text>
+  <text x="441" y="545">Can you check reconnect after a dropped stream?</text>
+  <rect x="426.5" y="574.5" width="529" height="77" rx="2" class="manager-rule"/>
+  <text x="441" y="597" class="strong mint">Pi</text>
+  <text x="441" y="620">Retry works locally.</text>
+  <text x="441" y="638">Need a regression test.</text>
+  <text x="42" y="715" class="muted">j/k Move · Enter Open · a New · r Rename · d Close/Trash</text>
+  <text x="956" y="715" class="mint" text-anchor="end">1 / 4+</text>
+</svg>

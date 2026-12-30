@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light">
+<title>Pi 接力 · 手机端交互原型</title>
+<style>
+:root{font:16px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;color:#222820;background:#f7f8f3;--paper:#f7f8f3;--white:#fffefa;--line:#dce1d6;--muted:#596355;--accent:#28583c;--rail:#202921;--rail-line:#435044;--rail-muted:#b4c1b0}
+*{box-sizing:border-box} [hidden]{display:none!important} body{margin:0} button,input,textarea{font:inherit} button{cursor:pointer} button:disabled{cursor:not-allowed;opacity:.55} button:focus-visible,summary:focus-visible,input:focus-visible,textarea:focus-visible,.thread:focus-visible{outline:2px solid #53845e;outline-offset:3px} ::selection{background:#cee5cc;color:#18291b}
+svg.icon{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round;flex:none} .app{display:grid;grid-template-columns:280px minmax(0,1fr);height:100vh;height:100dvh} .sidebar,.workspace{display:flex;flex-direction:column;min-width:0;min-height:0}
+.sidebar{background:var(--rail);color:#f0f4ed;padding-top:env(safe-area-inset-top)} .brand{display:flex;gap:12px;align-items:center;padding:22px 20px 20px;border-bottom:1px solid var(--rail-line)} .mark{display:grid;place-items:center;width:34px;height:34px;border-radius:9px;background:#c7ddbe;color:#233c2a;font:700 23px/1 Georgia,serif} .brand strong{display:block;font-size:16px}.brand small{display:block;color:var(--rail-muted);font-size:12px}.sessions{padding:22px 12px;overflow:auto;flex:1}.group{display:flex;justify-content:space-between;margin:0 8px 8px;color:var(--rail-muted);font-size:12px;font-weight:600}.group:not(:first-child){margin-top:24px}.session{display:block;text-align:left;width:100%;padding:9px 11px;margin-bottom:4px;border:1px solid transparent;border-radius:9px;background:transparent;color:inherit}.session:hover{background:#303e31}.session[aria-current="true"]{background:#354637;border-color:#536a55}.session-title{display:flex;justify-content:space-between;gap:5px;align-items:center;font-size:14px;font-weight:650}.session-path{display:block;color:var(--rail-muted);font-size:12px}.session-state{color:#c3d2bc;font-size:11px;font-weight:500;white-space:nowrap}.rail-footer{border-top:1px solid var(--rail-line);padding:14px 20px max(14px,env(safe-area-inset-bottom));color:var(--rail-muted);font-size:12px;display:flex;align-items:center;gap:9px}
+.topbar{display:flex;justify-content:space-between;align-items:center;gap:10px;background:var(--white);padding:12px clamp(16px,4vw,43px);padding-top:max(12px,env(safe-area-inset-top));border-bottom:1px solid var(--line)} .heading{display:flex;gap:9px;align-items:center;min-width:0}.topbar h1{margin:0;font-size:1.12rem;line-height:1.35;overflow-wrap:anywhere;letter-spacing:-.02em}.path{display:block;font-size:12px;color:var(--muted);overflow-wrap:anywhere}.btn{min-height:44px;padding:6px 13px;border:1px solid #ced7ca;border-radius:8px;background:var(--white);color:#29392b;font-weight:650;font-size:14px;display:inline-flex;align-items:center;justify-content:center;gap:7px;white-space:nowrap}.btn:hover:not(:disabled){background:#eaf0e6}.btn.primary{background:var(--accent);color:white;border-color:var(--accent)}.btn.primary:hover:not(:disabled){background:#1d462d}.back{display:none;padding:0;width:44px}.dot{height:7px;width:7px;border-radius:50%;background:currentColor;display:inline-block;flex:none}.connection{color:#36543d}.connection[data-state="offline"]{color:#865017}.connection[data-state="preview"] .dot{background:#899383}
+.thread{flex:1;overflow:auto;overscroll-behavior:contain;scrollbar-color:#aeb9a9 transparent}.measure{width:min(100%,744px);margin-inline:auto;padding-inline:clamp(16px,4vw,38px)}.log{padding-block:16px 28px}.date{display:flex;align-items:center;gap:12px;margin:8px 0 23px;font-size:12px;color:var(--muted)}.date::before,.date::after{content:"";flex:1;height:1px;background:var(--line)}.entry{margin:0 0 22px;min-width:0}.entry:last-child{margin-bottom:0}.speaker{display:flex;align-items:center;gap:8px;color:#283a2b;font-weight:700;font-size:13px}.speaker time{color:var(--muted);font-variant-numeric:tabular-nums;font-weight:500;font-size:12px}.message{margin:7px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:15px;line-height:1.65}.human{margin-left:auto;width:fit-content;max-width:min(90%,56ch);background:#e8eee4;border-radius:12px 12px 4px 12px;padding:9px 13px}.human .message{margin-top:3px}.note{color:var(--muted);font-size:13px}.note:empty{display:none}
+.tool{background:var(--white);border:1px solid var(--line);border-radius:10px}.tool summary{display:flex;align-items:center;gap:9px;min-height:44px;padding:7px 11px;font-size:13px;cursor:pointer;list-style:none}.tool summary::-webkit-details-marker{display:none}.tool .tool-name{flex:1;overflow-wrap:anywhere}.tool .chevron{width:14px;height:14px}.tool[open] .chevron{transform:rotate(180deg)}.tool-state{font-size:12px;color:#385d3e}.tool[data-state="busy"] .tool-state{color:#865017}.tool[data-state="stopped"] .tool-state{color:#715540}.tool pre{margin:0;padding:10px 12px;border-top:1px solid var(--line);white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.55 ui-monospace,monospace;color:#3e4d3e}
+.footer{background:var(--white);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)} .composer{padding-block:10px 11px}.bar{display:flex;align-items:flex-end;gap:8px} textarea{display:block;flex:1;width:100%;min-width:0;min-height:46px;max-height:9rem;resize:vertical;border:1px solid #cdd7ca;border-radius:9px;padding:10px 11px;background:var(--paper);color:inherit;font-size:16px}.hint{color:var(--muted);font-size:12px;margin:6px 0 0;min-height:1.55em}.hint[data-state="offline"]{color:#865017}.prototype{border-bottom:1px solid var(--line);background:#edf2e9;color:#405440;font-size:12px;padding-block:7px}.prototype .measure{display:flex;align-items:baseline;gap:8px}.prototype strong{color:#2b4731;white-space:nowrap}
+.dialog{border:1px solid #cfd9ca;border-radius:14px;background:var(--white);color:inherit;width:min(420px,calc(100% - 28px));padding:21px;box-shadow:0 12px 42px #17241a32}.dialog::backdrop{background:#18221bb3}.dialog h2{margin:0;font-size:20px;letter-spacing:-.02em}.dialog p{margin:9px 0 12px;font-size:14px;color:var(--muted)}.dialog form label{display:block;font-size:13px;font-weight:650;margin-bottom:5px}.dialog input{width:100%;border:1px solid #cdd7ca;border-radius:8px;padding:8px 10px;background:var(--paper);color:inherit;min-height:44px;font-size:16px}.dialog output{font:650 15px ui-monospace,monospace;color:var(--accent);white-space:nowrap}.dialog-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}.dialog #pair-error{margin:6px 0 0;min-height:1.55em;color:#9c3c24;font-size:13px}
+@media(max-width:700px){.app{display:flex}.sidebar,.workspace{flex:1}.app[data-pane="chat"] .sidebar,.app[data-pane="list"] .workspace{display:none}.back{display:inline-flex}.topbar{padding-inline:10px}.heading{gap:6px}.prototype .measure{font-size:11px}.log{padding-top:10px}.entry{margin-bottom:18px}}
+@media(forced-colors:active){.session[aria-current="true"]{border:2px solid Highlight}.dot{forced-color-adjust:none}}
+</style>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute" aria-hidden="true">
+<symbol id="arrow" viewBox="0 0 24 24"><path d="m14 6-6 6 6 6M8 12h12"/></symbol>
+<symbol id="desktop" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></symbol>
+<symbol id="terminal" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/></symbol>
+<symbol id="chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+</svg>
+<div class="app" id="app" data-pane="chat">
+  <aside class="sidebar" aria-label="Pi 会话">
+    <header class="brand"><span class="mark" aria-hidden="true">π</span><div><strong>Pi 接力</strong><small>Mac 上的会话，手机上接着聊</small></div></header>
+    <nav class="sessions" id="sessions" aria-label="会话列表"></nav>
+    <div class="rail-footer"><svg class="icon" aria-hidden="true"><use href="#desktop"/></svg><span>MacBook Pro · 模拟主机</span></div>
+  </aside>
+  <main class="workspace">
+    <header class="topbar">
+      <div class="heading"><button class="btn back" id="back" aria-label="返回会话列表"><svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></button><div><h1 id="title" tabindex="-1"></h1><code class="path" id="path"></code></div></div>
+      <button class="btn connection" id="connection"><span class="dot" aria-hidden="true"></span><span id="connection-label">配对</span></button>
+    </header>
+    <div class="prototype"><div class="measure"><strong>交互原型</strong><span>模拟会话，不连接真实 Pi</span></div></div>
+    <section class="thread" id="thread" tabindex="0" aria-label="会话历史"><div class="log measure" id="log"></div></section>
+    <footer class="footer"><form class="composer measure" id="composer">
+      <div class="bar"><textarea id="prompt" rows="1" aria-label="给 Pi 发消息" aria-describedby="hint" placeholder="给 Pi 发消息" required></textarea><button class="btn primary" id="send" type="submit">发送</button><button class="btn" id="stop" type="button" hidden>停止</button></div>
+      <p class="hint" id="hint" role="status"></p>
+    </form></footer>
+  </main>
+</div>
+<dialog class="dialog" id="dialog" aria-labelledby="dialog-title">
+  <h2 id="dialog-title"></h2>
+  <p id="dialog-info"></p>
+  <form id="pair-form" hidden>
+    <label for="code">电脑上的 6 位配对码</label>
+    <input id="code" inputmode="numeric" maxlength="6" autocomplete="off" aria-describedby="pair-error" placeholder="输入配对码">
+    <p id="pair-error" role="alert"></p>
+    <div class="dialog-actions"><button class="btn" id="pair-cancel" type="button">取消</button><button class="btn primary" type="submit">确认配对</button></div>
+  </form>
+  <div class="dialog-actions" id="connection-actions" hidden><button class="btn" id="close" type="button">关闭</button><button class="btn primary" id="toggle" type="button"></button></div>
+</dialog>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const sessions = [
+  {title:'修复会话切换', path:'~/projects/pi-web', open:true, entries:[
+    {kind:'human', at:'14:26', text:'切换到已有会话时，偶尔会新开一个 Pi 窗口。帮我看下这个行为。'},
+    {kind:'pi', at:'14:27', text:'我先检查窗口复用的逻辑，确认选择历史会话和切换运行窗口是否走同一条路径。'},
+    {kind:'tool', text:'检查窗口复用逻辑', state:'done', detail:'读取 src/tmux.rs\n定位窗口查找和会话选择的调用链。'},
+    {kind:'pi', at:'14:28', text:'找到一个边界情况：已有窗口还没完成登记时，选择器会误以为它没有打开。可以在开新窗口前再确认一次现有进程。'}]},
+  {title:'补充回归测试', path:'~/projects/pi-web', open:true, entries:[
+    {kind:'human', at:'13:45', text:'把切换已有窗口的回归覆盖补上。'},
+    {kind:'pi', at:'13:46', text:'可以在隔离的 tmux 服务里启动假的 Pi，验证来回切换不会增加窗口数。'}]},
+  {title:'整理项目说明', path:'~/projects/dotfiles', open:false, entries:[
+    {kind:'human', at:'11:10', text:'整理一下安装步骤。'},
+    {kind:'pi', at:'11:12', text:'安装说明已整理成准备环境、运行脚本、验证配置三步。'}]}
+];
+let active = 0;
+let connection = 'preview';
+let offlineView = [];
+const code = '482617';
+const stages = ['我先沿着这个会话已有的上下文检查。', '我会先找和请求直接相关的入口，不动其他文件。', '建议下一步用隔离的测试确认行为，再决定要不要修改。'];
+const time = () => new Date().toLocaleTimeString('zh-CN', {hour:'2-digit', minute:'2-digit', hour12:false});
+function make(tag, cls, content) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (content) node.textContent = content;
+  return node;
+}
+function icon(name, cls = '') {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  const use = document.createElementNS(svg.namespaceURI, 'use');
+  svg.setAttribute('class', 'icon ' + cls);
+  svg.setAttribute('aria-hidden', 'true');
+  use.setAttribute('href', '#' + name);
+  svg.append(use);
+  return svg;
+}
+function readOnly() { return connection !== 'online' || !sessions[active].open; }
+function list() {
+  const nav = $('sessions');
+  nav.replaceChildren();
+  for (const open of [true, false]) {
+    const group = sessions.map((session, index) => [session,index]).filter(([s]) => s.open === open);
+    const label = make('h2', 'group', open ? '运行中' : '历史');
+    label.append(make('span', '', String(group.length)));
+    nav.append(label);
+    for (const [session,index] of group) {
+      const row = make('button', 'session');
+      row.dataset.index = index;
+      if (index === active) row.setAttribute('aria-current', 'true');
+      const line = make('span', 'session-title', session.title);
+      const busy = connection === 'offline' ? offlineView[index].busy : !!session.timer;
+      line.append(make('span', 'session-state', busy ? '回复中' : session.open ? '待命' : '只读'));
+      row.append(line, make('span','session-path',session.path));
+      row.addEventListener('click', () => {
+        saveDraft(); active = index; $('prompt').value = session.draft || '';
+        $('app').dataset.pane = 'chat'; render(true); $('title').focus();
+      });
+      nav.append(row);
+    }
+  }
+}
+function saveDraft() { sessions[active].draft = $('prompt').value; }
+function entryNode(entry, index) {
+  if (entry.kind === 'tool') {
+    const frame = make('details','entry tool');
+    frame.dataset.index = index;
+    frame.dataset.state = entry.state;
+    const line = make('summary');
+    line.append(icon('terminal'), make('span','tool-name',entry.text),
+      make('span','tool-state', {done:'已完成',busy:'进行中',stopped:'已停止'}[entry.state]), icon('chevron','chevron'));
+    frame.append(line, make('pre','',entry.detail));
+    return frame;
+  }
+  if (entry.kind === 'note') return make('p','entry note',entry.text);
+  const article = make('article','entry ' + entry.kind);
+  const head = make('div','speaker',entry.kind === 'human' ? '你' : 'Pi');
+  head.append(make('time','',entry.at));
+  article.append(head, make('p','message',entry.text || '…'));
+  return article;
+}
+function history(reset = false) {
+  const thread = $('thread'), log = $('log');
+  const pinned = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 60;
+  const open = new Set(reset ? [] : [...log.querySelectorAll('details[open]')].map(node => node.dataset.index));
+  const focused = !reset && document.activeElement?.parentElement?.matches('details') ? document.activeElement.parentElement.dataset.index : null;
+  log.replaceChildren(make('p','date','今天 · 模拟记录'));
+  const entries = connection === 'offline' ? offlineView[active].entries : sessions[active].entries;
+  entries.forEach((entry,index) => {
+    const node = entryNode(entry,index);
+    if (open.has(String(index))) node.open = true;
+    log.append(node);
+  });
+  if (focused !== null) log.querySelector(`details[data-index="${focused}"] summary`)?.focus({preventScroll:true});
+  if (pinned || reset) thread.scrollTop = thread.scrollHeight;
+}
+function controls() {
+  const session = sessions[active];
+  const blocked = readOnly();
+  const busy = connection === 'offline' ? offlineView[active].busy : !!session.timer;
+  $('connection').dataset.state = connection;
+  $('connection-label').textContent = {preview:'配对',online:'已连接',offline:'重新连接'}[connection];
+  $('prompt').disabled = blocked || busy;
+  $('send').hidden = busy;
+  $('send').disabled = blocked || !$('prompt').value.trim();
+  if (document.activeElement === $('stop') && !busy && !blocked) $('prompt').focus();
+  $('stop').hidden = !busy;
+  $('stop').disabled = blocked;
+  $('hint').dataset.state = connection;
+  const label = connection === 'offline' ? '连接已断开。Mac 上的任务会继续运行。' : connection === 'preview' ? '预览模式 · 配对后可发送消息。' : !session.open ? '历史会话 · 仅查看，不会启动新的 Pi。' : session.timer ? 'Pi 正在回复，切换会话不会中断。' : '消息将发到 Mac 上的同一个会话。';
+  if ($('hint').textContent !== label) $('hint').textContent = label;
+}
+function render(reset = false) {
+  $('title').textContent = sessions[active].title;
+  $('path').textContent = sessions[active].path;
+  list(); controls(); history(reset);
+}
+function start(session, text) {
+  const tool = {kind:'tool',text:'检查当前会话',state:'busy',detail:'模拟读取当前工作区和会话状态。没有执行真实工具。'};
+  const reply = {kind:'pi',at:time(),text:''};
+  session.entries.push({kind:'human',at:time(),text},tool,reply);
+  let step = 0;
+  session.timer = setInterval(() => {
+    reply.text += (step ? '\n' : '') + stages[step++];
+    if (step === 2) tool.state = 'done';
+    if (step === stages.length) { clearInterval(session.timer); session.timer = null; }
+    if (connection === 'online' && sessions[active] === session) { controls(); history(); }
+    if (!session.timer && connection === 'online') updateListState(session);
+  }, 1250);
+  $('stop').hidden = false;
+  $('stop').focus();
+  controls(); history(true); updateListState(session);
+}
+function updateListState(session) {
+  const row = $('sessions').querySelector(`[data-index="${sessions.indexOf(session)}"] .session-state`);
+  if (row) row.textContent = session.timer ? '回复中' : '待命';
+}
+$('back').addEventListener('click', () => {
+  $('app').dataset.pane = 'list'; $('sessions').querySelector('[aria-current]').focus();
+});
+$('prompt').addEventListener('input', () => { saveDraft(); controls(); });
+$('composer').addEventListener('submit', event => {
+  event.preventDefault();
+  const text = $('prompt').value.trim(), session = sessions[active];
+  if (!text || readOnly() || session.timer) return;
+  $('prompt').value = ''; saveDraft(); start(session,text);
+});
+$('stop').addEventListener('click', () => {
+  const session = sessions[active];
+  if (readOnly() || !session.timer) return;
+  clearInterval(session.timer); session.timer = null;
+  const reply = session.entries.at(-1), tool = session.entries.at(-2);
+  if (!reply.text) session.entries.pop();
+  if (tool.state === 'busy') tool.state = 'stopped';
+  session.entries.push({kind:'note',text:'已停止本次回复。'});
+  controls(); history(true); updateListState(session);
+});
+$('connection').addEventListener('click', () => {
+  const preview = connection === 'preview';
+  $('dialog-title').textContent = preview ? '配对这台设备' : connection === 'online' ? '已连接到 MacBook Pro' : '与 Mac 的连接已断开';
+  $('dialog-info').textContent = preview ? '原型演示码：' : connection === 'online' ? '试试在 Pi 回复时断开，看看重连后能否接上进度。' : '重新连接会补上已有进度，不会重新发送你的消息。';
+  $('pair-form').hidden = !preview; $('connection-actions').hidden = preview;
+  $('toggle').textContent = connection === 'online' ? '模拟断线' : '重新连接';
+  if (preview) {
+    $('dialog-info').append(make('output','',code));
+    $('code').value = ''; $('code').removeAttribute('aria-invalid'); $('pair-error').textContent = '';
+  }
+  $('dialog').showModal();
+  $(preview ? 'code' : 'close').focus();
+});
+for (const id of ['close','pair-cancel']) $(id).addEventListener('click', () => $('dialog').close());
+$('pair-form').addEventListener('submit', event => {
+  event.preventDefault();
+  if ($('code').value.trim() !== code) {
+    $('code').setAttribute('aria-invalid','true'); $('pair-error').textContent = '配对码不正确，请使用上方的演示码。'; $('code').focus(); return;
+  }
+  connection = 'online'; $('dialog').close(); controls();
+});
+$('toggle').addEventListener('click', () => {
+  if (connection === 'online') {
+    offlineView = sessions.map(session => ({busy:!!session.timer,entries:session.entries.map(entry => ({...entry}))}));
+    connection = 'offline';
+  } else {
+    connection = 'online'; offlineView = [];
+    history(); sessions.filter(s => s.open).forEach(updateListState);
+  }
+  $('dialog').close(); controls();
+});
+render(true);
+</script>
+</body>
+</html>

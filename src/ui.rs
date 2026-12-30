@@ -617,6 +617,24 @@ fn draw_dialog(
             error = message.as_deref();
             ("New session".into(), Vec::new(), "Enter Start   Esc Cancel")
         }
+        #[cfg(unix)]
+        Dialog::Pairing(info) => {
+            let mut lines = vec![
+                format!("Address: {}", info.url),
+                format!("Pairing code: {}", info.code),
+                "Same Wi-Fi · one use · expires in 5 minutes".into(),
+            ];
+            if let Some(hash) = &info.fingerprint {
+                lines.push("Local certificate SHA-256 (first half / second half):".into());
+                lines.push(hash[..32].into());
+                lines.push(hash[32..].into());
+            }
+            (
+                "Phone pairing".into(),
+                lines,
+                "Ctrl+K New code   s Stop web   Esc Hide",
+            )
+        }
         Dialog::Trash(targets) => {
             let limit = usize::from(height.saturating_sub(6)).clamp(1, 4);
             let mut labels: Vec<_> = targets
@@ -640,6 +658,7 @@ fn draw_dialog(
     };
     let extra = u16::from(field.is_some()) + u16::from(error.is_some());
     let w = (width - 4).min(64);
+    lines.truncate(usize::from(height.saturating_sub(extra + 5)));
     let h = lines.len() as u16 + extra + 5;
     let x = (width - w) / 2;
     let y = (height - h) / 2;

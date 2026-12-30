@@ -335,12 +335,16 @@ struct Entry {
 }
 
 impl Entry {
-    fn from(value: &Value, offset: u64) -> Self {
-        let mut entry = Self {
+    fn link(value: &Value) -> Self {
+        Self {
             id: value["id"].as_str().map(str::to_owned),
             parent: value["parentId"].as_str().map(str::to_owned),
             ..Self::default()
-        };
+        }
+    }
+
+    fn from(value: &Value, offset: u64) -> Self {
+        let mut entry = Self::link(value);
         match string(&value["type"]) {
             "model_change" => {
                 entry.model = Model::from_fields(value, "modelId");
@@ -413,6 +417,67 @@ fn preview_message(value: &Value) -> Message {
     }
 }
 
+fn branch_order(entries: &[Entry]) -> Vec<usize> {
+    if entries.last().is_none_or(|last| last.id.is_none()) {
+        return (0..entries.len()).collect();
+    }
+    let mut indices: HashMap<_, _> = entries
+        .iter()
+        .enumerate()
+        .filter_map(|(i, entry)| Some((entry.id.as_deref()?, i)))
+        .collect();
+    let mut branch = Vec::new();
+    let mut next = entries.last().and_then(|entry| entry.id.as_deref());
+    while let Some(i) = next.and_then(|id| indices.remove(id)) {
+        branch.push(i);
+        next = entries[i].parent.as_deref();
+    }
+    branch.reverse();
+    branch
+}
+
+#[cfg(unix)]
+pub(crate) fn visit_recent_messages(path: &Path, mut visit: impl FnMut(&Value)) -> io::Result<()> {
+    let mut reader = BufReader::new(File::open(path)?);
+    let mut line = Vec::new();
+    let mut offset = reader.read_until(b'\n', &mut line)? as u64;
+    if json(&line)["type"] != "session" {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid session header",
+        ));
+    }
+    let mut entries = Vec::new();
+    loop {
+        line.clear();
+        let len = reader.read_until(b'\n', &mut line)?;
+        if len == 0 {
+            break;
+        }
+        if let value @ Value::Object(_) = json(&line) {
+            let mut entry = Entry::link(&value);
+            if value["type"] == "message" {
+                entry.message = Some(offset);
+            }
+            entries.push(entry);
+        }
+        offset += len as u64;
+    }
+    let recent = branch_order(&entries)
+        .into_iter()
+        .rev()
+        .filter_map(|i| entries[i].message)
+        .take(120)
+        .collect::<Vec<_>>();
+    for offset in recent.into_iter().rev() {
+        reader.seek(SeekFrom::Start(offset))?;
+        line.clear();
+        reader.read_until(b'\n', &mut line)?;
+        visit(&json(&line)["message"]);
+    }
+    Ok(())
+}
+
 enum PreviewItem {
     Text(u64),
     Tools(Message),
@@ -444,22 +509,7 @@ pub fn preview(path: &Path, cancelled: impl Fn() -> bool) -> Option<io::Result<P
             }
             offset += len as u64;
         }
-        let mut branch = Vec::new();
-        if entries.last().is_some_and(|last| last.id.is_some()) {
-            let mut indices: HashMap<_, _> = entries
-                .iter()
-                .enumerate()
-                .filter_map(|(i, e)| Some((e.id.as_deref()?, i)))
-                .collect();
-            let mut next = entries.last().and_then(|entry| entry.id.as_deref());
-            while let Some(i) = next.and_then(|id| indices.remove(id)) {
-                branch.push(i);
-                next = entries[i].parent.as_deref();
-            }
-            branch.reverse();
-        } else {
-            branch.extend(0..entries.len());
-        }
+        let branch = branch_order(&entries);
         let mut out = Preview {
             messages: VecDeque::new(),
             model: None,
