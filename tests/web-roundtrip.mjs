@@ -67,6 +67,7 @@ try {
   return result.result.value;
  }
  const thread=()=>js(`document.querySelector('#thread')?.textContent`);
+ const badge=()=>js(`{const b=document.getElementById('connected');[b.hidden,b.textContent,getComputedStyle(b.querySelector('.dot')).backgroundColor]}`);
  const click=id=>js(`document.getElementById(${JSON.stringify(id)}).click()`);
  const listing=()=>js(`fetch('/api/workbench').then(r=>r.json())`);
  const post=(path,data)=>js(`fetch(${JSON.stringify(path)},{method:'POST',headers:{'Content-Type':'application/json'},body:${JSON.stringify(JSON.stringify(data))}}).then(r=>r.status)`);
@@ -109,6 +110,12 @@ try {
   const before=await listing();
   [archive]=before.history; [original]=before.live;
   await until(()=>js(`!!document.querySelector('[data-id]:not([data-id^="@"])')`),'历史会话');
+  const archivePath=`${row(archive.id)} .path`;
+  assert.equal(await js(`document.querySelector(${JSON.stringify(archivePath)}).textContent`),archive.directory_label);
+  assert.equal(await js(`document.querySelector(${JSON.stringify(archivePath)}).title`),archive.directory);
+  assert.equal(await js(`document.getElementById('home-meta').textContent`),'');
+  assert.equal(await js(`!!document.getElementById('gesture-hint')`),false);
+  assert.deepEqual(await badge(),[false,'已连接','rgb(33, 99, 76)']);
   await shot('pis-lan-workbench.png');
   assert.equal(await post('/api/sessions',{directory:'/arbitrary/from-browser'}),400);
   await rowClick(archive.id);
@@ -117,7 +124,12 @@ try {
   await back();
   await openLive();
  }
- await until(async ()=>(await thread())?.includes('Pi fixture reply: from-terminal'),'终端回复出现在 Chrome');
+ try{
+  await until(async ()=>(await thread())?.includes('Pi fixture reply: from-terminal'),'终端回复出现在 Chrome');
+ }catch(error){
+  error.message+=`；当前页面：${await js(`document.querySelector('main:not([hidden])')?.textContent.trim()`)}`;
+  throw error;
+ }
  await send('from-chrome');
  if(lan){
   await until(()=>js(`document.querySelector('#thread .reply-turn:last-child .phase')?.textContent.includes('正在思考')&&!document.querySelector('#composer .spin')`),'思考反馈位于回复里');
@@ -157,7 +169,7 @@ try {
  assert.equal(await js(`Array.from(document.querySelectorAll('article[data-kind=user] p, article.mine .message')).filter(x=>x.textContent==='from-chrome').length`),1);
  if(lan){
   await back();
-  await gesture(row(archive.id)); await sheet('会话操作');
+  await gesture(row(archive.id)); await sheet(archive.title);
   assert.ok(await js(`document.getElementById('menu-close').hidden&&!document.getElementById('menu-delete').hidden`));
   await click('menu-cancel');
   await rowClick(archive.id);
@@ -175,11 +187,16 @@ try {
   assert.equal(await post(`/api/history/${archive.id}`,{action:'delete'}),409,'历史 ID 不可删除已恢复的会话');
   await call('Page.reload');
   await until(()=>js(`!!document.querySelector(${JSON.stringify(row(resumed.id))})`),'刷新后列表显示已恢复会话');
-  const titlePreview=`[data-title-preview="${resumed.id}"]:not([hidden])`;
-  await until(()=>js(`!!document.querySelector(${JSON.stringify(titlePreview)})`),'列表长标题有独立入口');
-  await js(`document.querySelector(${JSON.stringify(titlePreview)}).click()`);
-  assert.equal(await js(`!document.getElementById('home').hidden`),true,'滚动标题不打开会话');
-  await rowClick(resumed.id);
+  const shortTitle=`${row(resumed.id)} .title-clip`;
+  assert.equal(await js(`document.querySelector(${JSON.stringify(shortTitle)}).textContent`),'续聊原会话：在手…');
+  assert.equal(await js(`!!document.querySelector('[data-title-preview]')`),false);
+  await gesture(row(resumed.id)); await sheet(longTitle);
+  assert.equal(await js(`!document.getElementById('home').hidden`),true,'松手后仍在列表，长按不进入会话');
+  assert.equal(await js(`document.getElementById('sheet-copy').textContent`),resumed.directory);
+  assert.equal(await js(`document.getElementById('menu-rename').disabled`),false);
+  await shot('pis-lan-title-preview.png');
+  await click('menu-cancel');
+  await gesture(row(resumed.id),'tap');
   await until(async()=>(await thread())?.includes('Pi fixture reply: resume-once'),'刷新后仍可看到续聊回复');
   assert.equal(await js(`Array.from(document.querySelectorAll('article.mine .message')).filter(x=>x.textContent==='resume-once').length`),1);
   await back();
@@ -198,7 +215,7 @@ try {
   await until(async()=>(await thread())?.includes('interrupt-this-round'),'待中断消息已保存');
   assert.equal(await post(`/api/live/${created.id}`,{action:'close',interrupt:false}),409);
   await back();
-  await gesture(row(created.id)); await sheet('会话操作');
+  await gesture(row(created.id)); await sheet(created.title);
   assert.ok(await js(`!document.getElementById('menu-close').hidden&&document.getElementById('menu-delete').hidden`));
   await click('menu-cancel');
   await gesture(row(created.id),true);
@@ -222,6 +239,13 @@ try {
   assert.ok((await listing()).history.some(r=>r.id===archived.id),'取消确认不删除');
   await swipeClick(archived.id);await sheet('删除会话？');await click('save-session');
   await until(async()=>!(await listing()).history.some(r=>r.id===archived.id),'确认后移到废纸篓');
+  await call('Network.enable');
+  await call('Network.setBlockedURLs',{urls:[`${address.origin}/api/workbench`]});
+  await until(async()=>(await badge())[1]==='已断开','断线显示红点');
+  assert.deepEqual(await badge(),[false,'已断开','rgb(151, 59, 48)']);
+  assert.match(await js(`document.getElementById('home-meta').textContent`),/重试/);
+  await call('Network.setBlockedURLs',{urls:[]});
+  await until(async()=>(await badge())[1]==='已连接','恢复连接显示绿点');
  }
  console.log('Chrome 消息往返、刷新不重发、来源校验及会话管理：通过');
 } finally {

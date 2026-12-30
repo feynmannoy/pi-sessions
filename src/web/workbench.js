@@ -27,11 +27,10 @@ function titleHover(el,target=el){
  target.addEventListener('pointerleave',e=>{if(e.pointerType==='mouse')stopTitle(el);});
  target.addEventListener('blur',()=>stopTitle(el));
 }
-function updateTitleButtons(){
- const buttons=[...$('groups').querySelectorAll('.row-preview')];
- for(const button of buttons)button.hidden=true;
- const overflow=buttons.map(button=>{const title=button.parentElement.querySelector('strong');return title.scrollWidth>title.clientWidth+1;});
- for(const [i,button] of buttons.entries())button.hidden=!overflow[i];
+const segmenter=typeof Intl.Segmenter==='function'?new Intl.Segmenter('zh-CN'):null;
+function rowTitle(title){
+ const chars=segmenter?Array.from(segmenter.segment(title),part=>part.segment):Array.from(title);
+ return chars.length>8?`${chars.slice(0,8).join('')}…`:title;
 }
 const get = path => fetch(path,{signal:AbortSignal.timeout(6000)});
 const post = (path, body, timeout=6000) => fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(timeout)});
@@ -41,7 +40,10 @@ function refresh(){clearTimeout(timer);tick(++generation);}
 function header() {
  const home=page==='home', chat=page==='chat';
  $('brand').hidden=!home; $('back').hidden=home;
- $('connect').hidden=!home||!checked||paired; $('connected').hidden=!home||!paired||!online;
+ $('connect').hidden=!home||!checked||paired;
+ const connection=$('connected'), connectionLabel=$('connection-label'), status=online?'已连接':'已断开';
+ connection.hidden=!home||!paired; connection.classList.toggle('offline',!online);
+ if(connectionLabel.textContent!==status)connectionLabel.textContent=status;
  const title=home?'pis':page==='pair'?'连接 pis':state?.title||active?.title||'';
  const editable=chat&&(!active?.live||!!active.bridge);
  for(const id of ['title-text','title-edit']){
@@ -50,7 +52,7 @@ function header() {
   el.hidden=id==='title-text'?editable:!editable;
  }
  $('title-edit').setAttribute('aria-label',`${title}，轻点查看长标题，键盘激活或长按重命名`);
- $('subtitle').textContent=home?'手机会话':page==='pair'?'局域网连接':state?.directory||active?.directory||'';
+ $('subtitle').textContent=home?'':page==='pair'?'局域网连接':state?.directory||active?.directory||'';
  $('subtitle').classList.toggle('path',chat); $('composer').hidden=!chat;
  $('new-session').hidden=!home||!paired;
  $('new-session').disabled=!online||!directories.length;
@@ -74,19 +76,19 @@ function show(next) {
 }
 function unpaired() {
  paired=false; checked=true; online=true; state=undefined; active=undefined; listKey=''; directories=[];
- if(dialog.open)dialog.close(); $('gesture-hint').hidden=true;
+ if(dialog.open)dialog.close();
  $('home-meta').textContent='尚未连接电脑'; $('empty').hidden=false; $('groups').hidden=true; header();
  if(page==='chat') show('home');
 }
 function rows(data) {
  const version=JSON.stringify(data);
  directories=data.directories; header();
- $('empty').hidden=true; $('groups').hidden=false; $('gesture-hint').hidden=!data.live.length&&!data.history.length;
- $('home-meta').textContent=`${data.live.length} 个运行中 · ${data.history.length} 个历史会话`;
+ $('empty').hidden=true; $('groups').hidden=false;
+ if($('home-meta').textContent)$('home-meta').textContent='';
  if (version===listKey||interacting||dialog.open) return;
  listKey=version;
- const focus=document.activeElement.dataset.id||document.activeElement.dataset.action||document.activeElement.dataset.titlePreview;
- const focusKind=document.activeElement.dataset.titlePreview?'title-preview':document.activeElement.dataset.action?'action':'id';
+ const focus=document.activeElement.dataset.id||document.activeElement.dataset.action;
+ const focusKind=document.activeElement.dataset.action?'action':'id';
  $('groups').replaceChildren(...[[true,'运行中',data.live],[false,'历史',data.history]].map(([live,label,items])=>{
   const section=node('section','','group'), title=node('h3',label), list=node('ul','','rows');
   section.append(title);
@@ -95,24 +97,17 @@ function rows(data) {
    const li=node('li','','row-shell'), button=node('button','','row'), mark=node('span','','tile'), copy=node('span','','row-copy'), end=node('span','','row-end');
    button.type='button'; button.dataset.id=row.id; mark.append(icon(live?'terminal':'history'));
    const caption=live&&!row.bridge?'尚未接入':row.updated?clock.format(row.updated):'';
-   const title=node('strong','','title-clip');
-   title.append(node('span',row.title,'title-ink'));
-   copy.append(title,node('span',row.directory,'meta path'));
-   if(row.busy){end.append(spin());button.setAttribute('aria-label',`${row.title}，Pi 正在处理`);}
+   const title=node('strong',rowTitle(row.title),'title-clip'), directory=node('span',row.directory_label,'meta path');
+   directory.title=row.directory;
+   copy.append(title,directory);
+   button.setAttribute('aria-label',[row.title,row.busy?'Pi 正在处理':'',row.directory_label,caption].filter(Boolean).join('，'));
+   if(row.busy)end.append(spin());
    end.append(node('small',caption),icon('next')); button.append(mark,copy,end); list.append(li);
    bindRow(li,button,{...row,live});
-   titleHover(title,button);
-   const preview=node('button','','btn row-preview');preview.type='button';preview.hidden=true;
-   preview.setAttribute('aria-label',`查看完整标题：${row.title}`);preview.append(icon('next'));
-   preview.dataset.titlePreview=row.id;
-   preview.onclick=()=>toggleTitle(title);preview.onblur=()=>stopTitle(title);li.append(preview);
   }
   section.append(list); return section;
  }));
- requestAnimationFrame(()=>{
-  updateTitleButtons();
-  if(focus)[...$('groups').querySelectorAll(`[data-${focusKind}]`)].find(row=>row.getAttribute(`data-${focusKind}`)===focus)?.focus({preventScroll:true});
- });
+ if(focus)requestAnimationFrame(()=>[...$('groups').querySelectorAll(`[data-${focusKind}]`)].find(row=>row.getAttribute(`data-${focusKind}`)===focus)?.focus({preventScroll:true}));
 }
 function enter(row){
  active=row; state=undefined; pending=undefined; stopRound=undefined; written=''; $('thread').replaceChildren(); $('prompt').value='';
@@ -371,8 +366,8 @@ function openSheet(mode, row){
  if(!online||!paired||sending||acting)return;
  sheet={mode,row};
  const create=mode==='create', rename=mode==='rename', menu=mode==='menu';
- $('sheet-title').textContent={create:'新建会话',rename:'重命名会话',menu:'会话操作',close:'关闭窗口？',delete:'删除会话？'}[mode];
- $('sheet-copy').textContent=create?'选择电脑提供的工作目录。':rename?'工作目录和消息不会改变。':menu?row.title:mode==='close'?'Pi 正在处理消息。关闭窗口会中断本轮，已保存的消息保留在历史中。':`「${row.title}」将移到电脑的废纸篓。`;
+ $('sheet-title').textContent=menu?row.title:{create:'新建会话',rename:'重命名会话',close:'关闭窗口？',delete:'删除会话？'}[mode];
+ $('sheet-copy').textContent=create?'选择电脑提供的工作目录。':rename?'工作目录和消息不会改变。':menu?row.directory:mode==='close'?'Pi 正在处理消息。关闭窗口会中断本轮，已保存的消息保留在历史中。':`「${row.title}」将移到电脑的废纸篓。`;
  $('session-menu').hidden=!menu; $('session-form').hidden=menu;
  $('menu-close').hidden=!menu||!row.live; $('menu-delete').hidden=!menu||row.live;
  $('menu-rename').disabled=menu&&row.live&&!row.bridge;
@@ -432,7 +427,7 @@ $('session-form').onsubmit=async e=>{
  }catch(error){$('sheet-error').textContent=errorMessage(error);$('sheet-error').hidden=false;}
  finally{acting=false;save.disabled=false;}
 };
-window.addEventListener('resize',()=>{updateTitleButtons();scrollRegions();});
+window.addEventListener('resize',scrollRegions);
 $('thread').addEventListener('toggle',()=>requestAnimationFrame(scrollRegions),true);
 const scrollTimers=new WeakMap();
 $('chat').addEventListener('scroll',event=>{

@@ -366,6 +366,7 @@ struct Row {
     id: String,
     title: String,
     directory: String,
+    directory_label: String,
     updated: u64,
     bridge: Option<u64>,
     busy: bool,
@@ -379,8 +380,19 @@ fn timestamp(time: SystemTime) -> u64 {
         .unwrap_or(u64::MAX)
 }
 
+fn directory_label(path: &Path, home: Option<&Path>) -> String {
+    if let Some(relative) = home.and_then(|home| path.strip_prefix(home).ok()) {
+        if relative.as_os_str().is_empty() {
+            return "~".into();
+        }
+        return Path::new("~").join(relative).display().to_string();
+    }
+    path.display().to_string()
+}
+
 impl Workbench {
     fn listing(&self) -> io::Result<Listing> {
+        let home = env::home_dir();
         let active = self.manager.running()?;
         let running_paths = active
             .iter()
@@ -404,6 +416,7 @@ impl Workbench {
                             .or_else(|| (!window.title.is_empty()).then(|| window.title.clone()))
                             .unwrap_or_else(|| "未命名会话".into()),
                         directory: window.cwd.display().to_string(),
+                        directory_label: directory_label(&window.cwd, home.as_deref()),
                         updated: peer
                             .map_or(0, |(_, (s, _))| s.updated)
                             .max(window.entered.try_into().unwrap_or(u64::MAX)),
@@ -473,6 +486,7 @@ impl Workbench {
                 id: id.clone(),
                 title: s.title.clone(),
                 directory: s.cwd.display().to_string(),
+                directory_label: directory_label(&s.cwd, home.as_deref()),
                 updated: timestamp(s.file.modified),
                 bridge: None,
                 busy: false,
@@ -926,6 +940,24 @@ async fn resume_prompt(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn directory_label_only_abbreviates_paths_inside_home() {
+        let home = Some(Path::new("/Users/demo"));
+        assert_eq!(directory_label(Path::new("/Users/demo"), home), "~");
+        assert_eq!(
+            directory_label(Path::new("/Users/demo/dev/pi-web"), home),
+            "~/dev/pi-web"
+        );
+        assert_eq!(
+            directory_label(Path::new("/Users/demo-other/project"), home),
+            "/Users/demo-other/project"
+        );
+        assert_eq!(
+            directory_label(Path::new("/Users/demo/project"), None),
+            "/Users/demo/project"
+        );
+    }
 
     #[test]
     fn explicit_port_never_falls_back_when_occupied() {

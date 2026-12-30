@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pis · 会话管理原型</title>
+<style>
+:root{font:16px/1.5 system-ui,sans-serif;color:#1b293a;background:#f0f4f8;--paper:#fbfcfe;--muted:#536478;--line:#dce4ed;--soft:#edf3fb;--blue:#244f92;--green:#21634c;--red:#973b30}
+*{box-sizing:border-box}body,h1,h2,p,ul{margin:0}button,input,select{font:inherit;color:inherit}button{cursor:pointer}button,input,select{min-height:44px}button{border:0;background:none;border-radius:10px}button:hover{background:var(--soft)}:focus-visible{outline:2px solid var(--blue);outline-offset:2px}::selection{background:#d8e7ff}input,select{accent-color:var(--blue);caret-color:var(--blue)}[hidden]{display:none!important}
+.demo,.phone{max-width:440px;margin-inline:auto}.demo{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:12px 16px}.demo p,.meta,.group h2,time{font-size:.8125rem;color:var(--muted)}.switch{display:flex;gap:2px;background:#e2eaf3;border-radius:10px;padding:2px}.switch button{padding:0 12px;font-size:.8125rem}.switch [aria-pressed=true]{background:white;color:var(--blue);font-weight:650}
+.phone{background:var(--paper);min-height:calc(100dvh - 76px);border:1px solid var(--line);border-radius:16px;overflow:hidden}.bar{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:66px;padding:0 20px;background:white;border-bottom:1px solid var(--line)}h1{font-size:1.25rem;line-height:1.3}.identity{flex:1}.brand,.tile{width:36px;height:36px;border-radius:10px;display:grid;place-items:center;flex:none;background:#e8f0fc;color:var(--blue)}.brand{background:#214879;color:white}.connection{display:inline-flex;align-items:center;gap:7px;color:var(--green);font-size:.8125rem;border:1px solid var(--line);padding:10px;border-radius:10px;white-space:nowrap}.connection.offline{color:var(--red)}.dot{width:8px;height:8px;border-radius:50%;background:currentColor;flex:none}.primary{display:inline-flex;align-items:center;gap:5px;background:var(--blue);color:white;padding:0 12px;font-size:.875rem;font-weight:650;white-space:nowrap}.primary:hover{background:#193c72}.icon{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none;vertical-align:middle}
+.groups{padding:20px}.group+.group{margin-top:24px}.group h2{margin-bottom:4px;font-weight:650}.rows{list-style:none;padding:0;border:1px solid var(--line);border-radius:14px;background:white}.row{position:relative;overflow:hidden;border-radius:11px}.row+.row{border-top:1px solid var(--line)}.open{position:relative;z-index:1;width:100%;min-width:0;display:flex;align-items:center;gap:9px;padding:10px;text-align:left;min-height:69px;background:white;touch-action:pan-y;user-select:none;-webkit-touch-callout:none;transform:translateX(var(--offset,0px))}.simplified .open{min-height:80px}.open:focus-visible{outline-offset:-3px}.row[data-revealed] .open{--offset:-80px}.swipe{position:absolute;inset:0 0 0 auto;width:80px;background:#e8f0fc;color:var(--blue);font-size:.8125rem}.swipe.danger{background:#f9e9e6}.swipe:focus-visible{outline-offset:-3px}.copy{min-width:0;flex:1}.name,.path{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.name{font-size:.9375rem}.details{display:flex;align-items:center;gap:6px;font-size:.75rem;color:var(--muted)}.end time,.status{white-space:nowrap;font-size:.75rem}.status{color:var(--blue)}.blank{padding:12px 0;color:var(--muted);font-size:.875rem}
+.intro{display:flex;justify-content:space-between;align-items:center;gap:10px;margin:3px 0 14px}.intro h2{font-size:1.65rem}.hint{margin-bottom:14px}.details{font-family:ui-monospace,monospace}.end{display:flex;align-items:center;gap:4px}.end .icon{width:13px}
+dialog{width:min(400px,calc(100% - 24px));margin:auto auto 12px;padding:16px;color:inherit;background:var(--paper);border:1px solid var(--line);border-radius:16px}dialog::backdrop{background:#182b4266}dialog h2{font-size:1.125rem;overflow-wrap:anywhere}dialog p{margin:4px 0 12px;overflow-wrap:anywhere}dialog label{display:block;margin:10px 0;font-size:.875rem}dialog input,dialog select{width:100%;border:1px solid #bacbdf;border-radius:8px;padding:8px;background:white}.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}.actions button:not(.primary){padding-inline:12px;border:1px solid var(--line)}.danger{color:var(--red)}#notice:not(:empty){padding:0 20px 16px}.sr-only{position:absolute;width:1px;height:1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+@media(max-width:460px){.phone{border-inline:0;border-radius:0}.bar,.groups{padding-inline:16px}}@media(max-width:350px){.tile{width:28px}.open{gap:6px}.details{gap:4px}}
+</style>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+ <symbol id="pi" viewBox="0 0 24 24"><path d="M4 8h16M9 8v4c0 3-1 4-3 5m8-9v7c0 2 3 3 4 0"/></symbol>
+ <symbol id="terminal" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/></symbol>
+ <symbol id="history" viewBox="0 0 24 24"><path d="M4 11a8 8 0 1 1 2 6m-2-6V6m0 5h5m3-5v6h4"/></symbol>
+ <symbol id="next" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+ <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+</svg>
+<div class="demo"><p>交互原型 · 示例数据</p><div class="switch" role="group" aria-label="对比版本"><button id="current" aria-pressed="false">现状</button><button id="simple" aria-pressed="true">简化版</button></div></div>
+<main class="phone" id="phone"></main>
+<dialog id="sheet" aria-labelledby="sheet-title"><form id="form"><h2 id="sheet-title"></h2><p class="meta" id="sheet-note"></p><div id="fields"></div><div class="actions" id="actions"></div></form></dialog>
+<script>
+const $=id=>document.getElementById(id);
+const icon=name=>`<svg class="icon" aria-hidden="true"><use href="#${name}"/></svg>`;
+const newButton=`<button class="primary" data-action="new" aria-haspopup="dialog">${icon('plus')}新建</button>`;
+const home='/Users/demo';
+const folders=[`${home}/dev/pi-web`,`${home}/notes/research`];
+const shortPath=path=>path===home?'~':path.startsWith(`${home}/`)?`~${path.slice(home.length)}`:path;
+const sessions=[
+ {id:1,name:'为手机端会话管理补齐端到端回归测试，覆盖断线重连、历史会话恢复、长标题截断以及左滑关闭和删除的确认流程',path:folders[0],time:'14:32',live:true,busy:true},
+ {id:2,name:'检查发布流程',path:folders[0],time:'13:06',live:true},
+ {id:3,name:'为移动端配对流程添加端到端回归测试',path:folders[0],time:'11:42',live:false},
+ {id:4,name:'归档上周的调研笔记',path:folders[1],time:'10:28',live:false},
+ {id:5,name:'检查历史会话分页',path:folders[0],time:'09:51',live:false},
+];
+let current=false, serial=5, commit, returnTo;
+const sheet=$('sheet'), phone=$('phone');
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const segmenter=typeof Intl.Segmenter==='function'?new Intl.Segmenter('zh-CN'):null;
+function rowTitle(name){
+ if(current)return esc(name);
+ const characters=segmenter?Array.from(segmenter.segment(name),part=>part.segment):Array.from(name);
+ if(characters.length<=8)return esc(name);
+ return `<span aria-hidden="true">${esc(characters.slice(0,8).join(''))}…</span><span class="sr-only">${esc(name)}</span>`;
+}
+function row(r){
+ const time=`<time>${esc(r.time)}</time>`, status=r.busy?`<span class="${current?'status':'sr-only'}">处理中</span>`:'';
+ return `<li class="row"><button class="open" data-action="open" data-id="${r.id}" aria-haspopup="dialog">
+ <span class="tile">${icon(r.live?'terminal':'history')}</span><span class="copy"><strong class="name" title="${esc(r.name)}">${rowTitle(r.name)}</strong><span class="details"><span class="path" title="${esc(r.path)}">${esc(current?r.path:shortPath(r.path))}</span></span></span><span class="end">${status}${time}${icon('next')}</span></button>
+ <button class="swipe${r.live?'':' danger'}" tabindex="-1" data-action="${r.live?'close':'delete'}" data-id="${r.id}" aria-label="${r.live?'关闭窗口':'删除会话'}：${esc(r.name)}">${r.live?'关闭':'删除'}</button></li>`;
+}
+function render(notice=''){
+ $('current').setAttribute('aria-pressed',current);$('simple').setAttribute('aria-pressed',!current);
+ phone.classList.toggle('simplified',!current);
+ const live=sessions.filter(r=>r.live), history=sessions.filter(r=>!r.live);
+ const offline=location.hash==='#offline';
+ phone.innerHTML=`<header class="bar"><span class="brand">${icon('pi')}</span><div class="identity"><h1>pis</h1>${current?'<p class="meta">手机会话</p>':''}</div><span class="connection${offline?' offline':''}"><span class="dot" aria-hidden="true"></span>${offline?'已断开':'已连接'}</span></header>
+ <div class="groups"><div class="intro"><div><h2>${current?'工作台':'会话'}</h2>${current?`<p class="meta">${live.length} 个运行中 · ${history.length} 个历史会话</p>`:''}</div>${newButton}</div>${current?'<p class="meta hint">长按打开菜单，左滑关闭窗口或删除历史。</p>':''}
+ ${[['运行中',live],['历史',history]].map(([title,items])=>`<section class="group"><h2>${title}</h2>${items.length?`<ul class="rows">${items.map(row).join('')}</ul>`:`<p class="blank">暂无${title}会话</p>`}</section>`).join('')}</div><p class="meta" id="notice" role="status"></p>`;
+ $('notice').textContent=notice;
+ phone.querySelectorAll('.open').forEach(bindRow);
+}
+function dialog(title,note,fields,buttons,save){
+ $('sheet-title').textContent=title;$('sheet-note').textContent=note;$('fields').innerHTML=fields;
+ $('actions').innerHTML=buttons+'<button type="button" data-close>取消</button>';commit=save;
+ if(!sheet.open)sheet.showModal();
+ (sheet.querySelector('input,select')||sheet.querySelector('[data-close]')).focus();
+}
+function act(action,r){
+ if(action==='open')return dialog(r.name,`${r.path} · 原型不打开对话。`,'','');
+ if(action==='menu')return dialog(r.name,r.path,'',`<button type="button" data-command="rename">重命名</button><button type="button" class="danger" data-command="${r.live?'close':'delete'}">${r.live?'关闭窗口':'删除会话'}</button>`);
+ if(action==='rename')return dialog('重命名',r.path,`<label>会话名<input id="name" maxlength="80" required value="${esc(r.name)}"></label>`,'<button class="primary">保存</button>',()=>{const name=$('name').value.trim();if(!name){$('name').setCustomValidity('请输入会话名');$('name').reportValidity();return false;}r.name=name;return '已重命名';});
+ if(action==='new')return dialog('新建会话','只会新增一条原型示例。',`<label>工作目录<select id="directory">${folders.map(path=>`<option value="${esc(path)}">${esc(current?path:shortPath(path))}</option>`).join('')}</select></label>`,'<button class="primary">新建</button>',()=>{sessions.unshift({id:++serial,name:'新会话',path:$('directory').value,time:new Date().toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'}),live:true});return '已新建会话';});
+ const closing=action==='close', label=closing?'关闭窗口':'删除会话';
+ dialog(label,closing?`「${r.name}」将移到历史列表。`:`「${r.name}」将从示例列表移除。`,'',`<button class="danger">${label}</button>`,()=>{if(closing){r.live=false;r.busy=false;}else sessions.splice(sessions.indexOf(r),1);return closing?'已关闭窗口':'已删除会话';});
+}
+$('current').onclick=()=>{current=true;render();};$('simple').onclick=()=>{current=false;render();};
+function reveal(row){phone.querySelector('[data-revealed]')?.removeAttribute('data-revealed');row?.setAttribute('data-revealed','');}
+function run(action,button){returnTo=button;act(action,sessions.find(r=>r.id===Number(button.dataset.id)));}
+function bindRow(button){
+ const row=button.parentElement, swipe=row.querySelector('.swipe');
+ let press, suppress=false;
+ const clear=()=>{clearTimeout(press?.timer);press=undefined;button.style.removeProperty('--offset');};
+ const menu=()=>{suppress=true;clear();reveal();run('menu',button);};
+ button.onpointerdown=e=>{if(e.button!==0||!e.isPrimary)return;suppress=false;press={id:e.pointerId,x:e.clientX,y:e.clientY,offset:row.hasAttribute('data-revealed')?-80:0,timer:setTimeout(menu,500)};};
+ button.onpointermove=e=>{if(press?.id!==e.pointerId)return;const dx=e.clientX-press.x,dy=e.clientY-press.y;if(!press.drag&&Math.hypot(dx,dy)<8)return;clearTimeout(press.timer);if(!press.drag&&Math.abs(dy)>Math.abs(dx)){clear();return;}if(!press.drag){press.drag=true;button.setPointerCapture(e.pointerId);}button.style.setProperty('--offset',`${Math.max(-80,Math.min(0,press.offset+dx))}px`);};
+ button.onpointerup=e=>{if(press?.id!==e.pointerId)return;if(press.drag){suppress=true;reveal(press.offset+e.clientX-press.x < -40?row:undefined);}clear();};
+ button.onpointercancel=clear;
+ button.onpointerleave=()=>{if(!press?.drag)clear();};
+ button.oncontextmenu=e=>{e.preventDefault();if(e.button===2)menu();};
+ button.onkeydown=e=>{if(e.key==='ContextMenu'||(e.shiftKey&&e.key==='F10')){e.preventDefault();menu();}if(e.key==='ArrowLeft'){e.preventDefault();swipe.focus();}};
+ button.onclick=e=>{if(suppress&&e.detail)return;if(phone.querySelector('[data-revealed]'))reveal();else run('open',button);};
+ swipe.onfocus=()=>reveal(row);
+ swipe.onclick=()=>run(swipe.dataset.action,button);
+ row.onkeydown=e=>{if(e.key==='Escape'&&row.hasAttribute('data-revealed')){reveal();button.focus();}};
+}
+phone.onclick=e=>{const b=e.target.closest('[data-action=new]');if(b)run('new',b);};
+sheet.onclick=e=>{const b=e.target.closest('button');if(!b)return;const r=sessions.find(r=>r.id===Number(returnTo?.dataset.id));if(b.hasAttribute('data-close'))sheet.close();if(b.dataset.command)act(b.dataset.command,r);};
+sheet.oninput=e=>{if(e.target.id==='name')e.target.setCustomValidity('');};
+$('form').onsubmit=e=>{e.preventDefault();const notice=commit?.();if(!notice)return;render(notice);sheet.close();};
+sheet.onclose=()=>{if(!returnTo)return;const {action,id}=returnTo.dataset;(returnTo.isConnected?returnTo:phone.querySelector(`[data-action="${action}"][data-id="${id}"]`)||phone.querySelector('[data-action="new"]'))?.focus();};
+addEventListener('hashchange',()=>render());
+render();
+</script>
+</html>
