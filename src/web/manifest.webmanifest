@@ -1,0 +1,11 @@
+{
+  "id": "/",
+  "name": "pis · 手机会话",
+  "short_name": "pis",
+  "lang": "zh-CN",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#fbfcfe",
+  "theme_color": "#ffffff",
+  "icons": [{"src": "/avatars/pi.jpg", "sizes": "192x192", "type": "image/jpeg"}]
+}

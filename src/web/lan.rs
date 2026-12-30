@@ -1,6 +1,7 @@
 use super::{
     Access, Attachment, Hub, Image, Item, MAX_ATTACHMENTS, MAX_IMAGE_BASE64, Operation,
     PROMPT_BODY_LIMIT, PromptInput, Rejected, Security, Service, Tool, Usage, find_image, perform,
+    push::{Device, Push},
     random_token, reject, router, script,
     tls::{self, LocalCa},
 };
@@ -10,7 +11,7 @@ use crate::{
     tmux,
 };
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{DefaultBodyLimit, Path as RoutePath, State},
     http::{StatusCode, header},
     response::{Html, IntoResponse, Response},
@@ -72,13 +73,19 @@ impl LanBridge {
         let path = tmux::bridge_path(manager.picker())?;
         let (local, socket) = bind_private(&path)?;
         let pairing = Arc::new(Mutex::new(Pairing::default()));
-        let hub = Arc::new(Hub::default());
+        let archive = History::default();
+        let hub = Arc::new(Hub {
+            push: Push::new(pairing.clone(), archive.hash.clone())
+                .ok()
+                .map(Arc::new),
+            ..Hub::default()
+        });
         let state = Arc::new(Workbench {
             manager: manager.web_manager(),
             root: root.to_owned(),
             hub: hub.clone(),
             pairing: pairing.clone(),
-            history: Mutex::default(),
+            history: Mutex::new(archive),
             gallery: Mutex::default(),
         });
         let routes = Router::new()
@@ -86,6 +93,25 @@ impl LanBridge {
             .route(
                 "/workbench.js",
                 get(|| async { script(include_str!("workbench.js")) }),
+            )
+            .route(
+                "/push-worker.js",
+                get(|| async { script(include_str!("push-worker.js")) }),
+            )
+            .route(
+                "/manifest.webmanifest",
+                get(|| async {
+                    (
+                        [(header::CONTENT_TYPE, "application/manifest+json")],
+                        include_str!("manifest.webmanifest"),
+                    )
+                }),
+            )
+            .route(
+                "/api/push",
+                get(push_status)
+                    .post(update_push)
+                    .layer(DefaultBodyLimit::max(8192)),
             )
             .route("/avatars/user.jpg", get(user_avatar))
             .route("/avatars/pi.jpg", get(pi_avatar))
@@ -138,6 +164,33 @@ impl LanBridge {
             ca: self.ca.clone(),
         })
     }
+}
+
+fn push_service(state: &Workbench) -> Result<&Push, Rejected> {
+    state
+        .hub
+        .push
+        .as_deref()
+        .ok_or_else(|| reject(StatusCode::SERVICE_UNAVAILABLE, "电脑端暂时无法使用推送。"))
+}
+
+async fn push_status(
+    State(state): State<Arc<Workbench>>,
+    Extension(device): Extension<Device>,
+) -> Result<Json<serde_json::Value>, Rejected> {
+    let push = push_service(&state)?;
+    Ok(Json(
+        json!({"key": push.public_key, "enabled": push.recipient(&device).is_some()}),
+    ))
+}
+
+async fn update_push(
+    State(state): State<Arc<Workbench>>,
+    Extension(device): Extension<Device>,
+    Json(subscription): Json<Option<sad_web_push::SubscriptionInfo>>,
+) -> Result<StatusCode, Rejected> {
+    push_service(&state)?.update(device, subscription)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn user_avatar() -> impl IntoResponse {
@@ -367,6 +420,8 @@ struct Row {
     directory_label: String,
     updated: u64,
     bridge: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session_link: Option<String>,
     busy: bool,
 }
 
@@ -419,6 +474,9 @@ impl Workbench {
                             .map_or(0, |(_, (s, _))| s.updated)
                             .max(window.entered.try_into().unwrap_or(u64::MAX)),
                         bridge: peer.map(|(id, _)| *id),
+                        session_link: peer.and_then(|(_, (s, _))| s.file.as_ref()).and_then(
+                            |file| self.hub.push.as_ref().map(|push| push.session_link(file)),
+                        ),
                         busy: window.state == tmux::WindowState::Working
                             || peer.is_some_and(|(_, (s, _))| s.status != "idle"),
                     }
@@ -487,6 +545,7 @@ impl Workbench {
                 directory_label: directory_label(&s.cwd, home.as_deref()),
                 updated: timestamp(s.file.modified),
                 bridge: None,
+                session_link: None,
                 busy: false,
             });
             history.ids.insert(id, file.path);
@@ -1214,6 +1273,7 @@ async fn history_action(
 async fn resume_prompt(
     State(state): State<Arc<Workbench>>,
     RoutePath(id): RoutePath<String>,
+    Extension(device): Extension<Device>,
     Json(input): Json<PromptInput>,
 ) -> Result<Json<serde_json::Value>, Rejected> {
     let input = input.validate()?;
@@ -1256,13 +1316,57 @@ async fn resume_prompt(
             "已尝试恢复会话，但 Pi 未接入，消息未提交。请在运行中列表检查窗口。",
         )
     })?;
-    let queued = perform(&state.hub, bridge, session, input.operation(Some(path))).await?;
+    let notify = state
+        .hub
+        .push
+        .as_ref()
+        .and_then(|push| push.recipient(&device));
+    let queued = perform(
+        &state.hub,
+        bridge,
+        session,
+        input.operation(Some(path), notify),
+    )
+    .await?;
     Ok(Json(json!({"id":id,"bridge":bridge,"queued":queued})))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn push_registration_is_owned_by_current_pairing_and_can_be_revoked() {
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+        let pairing = Arc::new(Mutex::new(Pairing::default()));
+        let pair_device = || {
+            let mut pairing = pairing.lock().unwrap();
+            let code = pairing.issue().unwrap();
+            Device(pairing.accept(&code).unwrap())
+        };
+        let first = pair_device();
+        let push = Push::new(pairing.clone(), RandomState::new()).unwrap();
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let subscription = sad_web_push::SubscriptionInfo::new(
+            "https://web.push.apple.com/fixture".to_owned(),
+            URL_SAFE_NO_PAD.encode(key.public_key_raw()),
+            URL_SAFE_NO_PAD.encode([7; 16]),
+        );
+        push.update(first.clone(), Some(subscription.clone()))
+            .unwrap();
+        assert!(push.recipient(&first).is_some());
+        let second = pair_device();
+        assert!(push.recipient(&first).is_none());
+        assert!(push.recipient(&second).is_none());
+        assert_eq!(
+            push.update(first, None).unwrap_err().0,
+            StatusCode::UNAUTHORIZED
+        );
+        push.update(second.clone(), Some(subscription)).unwrap();
+        assert!(push.recipient(&second).is_some());
+        push.update(second.clone(), None).unwrap();
+        assert!(push.recipient(&second).is_none());
+    }
 
     #[test]
     fn historical_image_prompt_hides_attachment_notes_but_keeps_the_message() {

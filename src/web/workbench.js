@@ -42,6 +42,60 @@ const get = path => fetch(path,{signal:AbortSignal.timeout(6000)});
 const post = (path, body, timeout=6000) => fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(timeout)});
 let directories=[], revealed, interacting=false, sheet, acting=false;
 const dialog=$('session-sheet');
+const pushToggle=$('push-toggle'), pushStatus=$('push-status');
+const canPush='serviceWorker' in navigator&&'PushManager' in window&&'Notification' in window&&navigator.standalone!==false;
+let pushSetup, pushBusy=false, pushEnabled=false, pushEpoch=0;
+let notificationTarget=new URL(location.href).searchParams.get('session');
+function renderPush(){
+ pushToggle.classList.toggle('offline',!pushEnabled);
+ pushToggle.setAttribute('aria-pressed',String(pushEnabled));
+ pushToggle.disabled=pushBusy||!online;
+}
+function pushNotice(text=''){pushStatus.textContent=text;pushStatus.hidden=!text;}
+async function preparePush(showError=false){
+ if(!canPush||pushSetup||pushBusy)return;
+ const epoch=pushEpoch;
+ pushBusy=true;renderPush();
+ try {
+  const res=await get('/api/push');
+  if(!res.ok)throw Error('暂时无法连接推送设置。');
+  const {key,enabled}=await res.json();
+  const serverKey=Uint8Array.from(atob(key.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
+  await navigator.serviceWorker.register('/push-worker.js');
+  const {pushManager}=await navigator.serviceWorker.ready;
+  let subscription=await pushManager.getSubscription();
+  if(subscription&&String(new Uint8Array(subscription.options.applicationServerKey))!==String(serverKey)){
+   await subscription.unsubscribe();subscription=null;
+  }
+  if(epoch!==pushEpoch)return;
+  pushSetup={pushManager,serverKey,subscription};
+  pushEnabled=enabled&&!!subscription&&Notification.permission==='granted';
+  pushNotice();
+ }catch(error){if(showError&&epoch===pushEpoch)pushNotice(errorMessage(error));}
+ finally{if(epoch===pushEpoch){pushBusy=false;renderPush();}}
+}
+pushToggle.onclick=async()=>{
+ if(pushToggle.disabled)return;
+ if(!canPush){pushNotice('若使用 iPhone，请先添加到主屏幕，再从图标打开。');return;}
+ if(!pushSetup){await preparePush(true);return;}
+ const setup=pushSetup, epoch=pushEpoch;
+ pushBusy=true;renderPush();pushNotice();
+ try{
+  if(pushEnabled){
+   await checkedPost('/api/push',null);
+   if(epoch!==pushEpoch)return;
+   pushEnabled=false;
+   if(setup.subscription)await setup.subscription.unsubscribe();
+   setup.subscription=null;
+  }else{
+   if(Notification.permission==='denied')throw Error('通知权限已关闭，请前往系统设置允许通知。');
+   setup.subscription ??= await setup.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:setup.serverKey});
+   await checkedPost('/api/push',setup.subscription.toJSON());
+   if(epoch===pushEpoch)pushEnabled=true;
+  }
+ }catch(error){if(epoch===pushEpoch)pushNotice(errorMessage(error));}
+ finally{if(epoch===pushEpoch){pushBusy=false;renderPush();}}
+};
 function refresh(){clearTimeout(timer);tick(++generation);}
 function header() {
  const home=page==='home', chat=page==='chat';
@@ -49,6 +103,7 @@ function header() {
  $('connect').hidden=!home||!checked||paired;
  const connection=$('connected'), connectionLabel=$('connection-label'), status=online?'已连接':'已断开';
  connection.hidden=!home||!paired; connection.classList.toggle('offline',!online);
+ pushToggle.hidden=connection.hidden; renderPush();
  if(connectionLabel.textContent!==status)connectionLabel.textContent=status;
  const title=home?'pis':page==='pair'?'连接 pis':state?.title||active?.title||'';
  const editable=chat&&(!active?.live||!!active.bridge);
@@ -95,6 +150,7 @@ function show(next) {
  if (next!=='pair') tick(generation);
 }
 function unpaired() {
+ pushEpoch++;pushSetup=undefined;pushBusy=pushEnabled=false;pushNotice();
  paired=false; checked=true; online=true; state=undefined; active=undefined; listKey=''; directories=[];
  if(dialog.open)dialog.close();
  $('home-meta').textContent='尚未连接电脑'; $('empty').hidden=false; $('groups').hidden=true; header();
@@ -718,7 +774,17 @@ async function tick(seq) {
   if(!res.ok)throw Error('request failed');
   const data=await res.json(); if(seq!==generation)return;
   paired=checked=online=true;
-  if(page==='home'){ header(); rows(data); }
+  if(page==='home'){
+   header(); rows(data); void preparePush();
+   if(notificationTarget){
+    const target=notificationTarget;notificationTarget=null;
+    history.replaceState(null,'','/');
+    const live=data.live.find(row=>row.session_link===target);
+    const row=live||data.history.find(row=>row.id===target);
+    if(row){enter({...row,live:!!live});return;}
+    $('push-open-status').textContent='无法打开通知里的会话，请从列表查找。';
+   }
+  }
   else if(data.live){
    const row=data.live.find(row=>row.id===active.id);
    if(row)Object.assign(active,row);

@@ -167,6 +167,7 @@ export default function (pi: ExtensionAPI) {
 	let ctx: ExtensionContext | undefined;
 	let items: Item[] = [], partial = "", partialProgress = "", phase = "idle", busyUntil = 0;
 	let userOrdinal = 0, round = 0, runActive = false, firstUser = false, stopping = false, thinkingAt = 0, usage: Usage = {total:0,cache:0};
+	let notify: string | undefined, completed = false;
 	let timer: ReturnType<typeof setTimeout> | undefined, startupProbe: ReturnType<typeof setTimeout> | undefined;
 	let sessionId: string | undefined, terminalPrompts = 0;
 	let choice: Choice | undefined;
@@ -332,6 +333,7 @@ export default function (pi: ExtensionAPI) {
 		peer.on("close", () => {
 			const wasConnected = connected;
 			socket = undefined; connected = false; draining = false; input.close();
+			notify = undefined;
 			clearTimeout(timer); timer = undefined; items = []; sentImages.clear(); partial = partialProgress = "";
 			if (wasConnected) connect(); // Cover a restart whose socket appeared before close fired.
 		});
@@ -395,6 +397,7 @@ export default function (pi: ExtensionAPI) {
 				...images.map(({mimeType,data}: Image) => ({type:"image" as const,mimeType,data})),
 			] : request.text;
 			pi.sendUserMessage(content,{expandPromptTemplates:false,deliverAs:"followUp"});
+			if (typeof request.notify === "string" && /^[a-f0-9]{48}$/.test(request.notify)) notify = request.notify;
 			if (!queued && phase === "idle") phase = "working";
 			publish(); ack(undefined,queued);
 		} catch { ack("Pi 拒绝了这条消息。"); }
@@ -412,7 +415,8 @@ export default function (pi: ExtensionAPI) {
 	if (watcher && !socket) { startupProbe = setTimeout(connect,100); startupProbe.unref(); }
 
 	function changeSession(_event: unknown, next: ExtensionContext) {
-		cancelChoice(); receipt = undefined; terminalPrompts = 0; stopping = runActive = firstUser = false;
+		cancelChoice(); receipt = undefined; terminalPrompts = 0; stopping = runActive = firstUser = completed = false;
+		notify = undefined;
 		ctx = next; sessionId = next.sessionManager.getSessionId();
 		if (connected) reconcile(next);
 	}
@@ -425,10 +429,13 @@ export default function (pi: ExtensionAPI) {
 	pi.on("ui_prompt_end", () => { terminalPrompts = Math.max(0,terminalPrompts-1); publish(); });
 	pi.on("session_shutdown", () => { closed = true; cancelChoice(); unlistenChoice?.(); watcher?.close(); clearTimeout(startupProbe); clearTimeout(timer); socket?.destroy(); });
 	pi.on("agent_start", () => {
-		round++; runActive = firstUser = true; stopping = false; if (!connected) return;
+		round++; runActive = firstUser = true; stopping = completed = false; if (!connected) return;
 		thinkingAt = 0; usage = {total:0,cache:0}; updated = Date.now(); phase = "working"; publish();
 	});
+	pi.on("agent_before_settle", event => { completed = event.outcome === "completed"; });
 	pi.on("agent_settled", (_event,next) => {
+		const recipient = completed && !stopping && !_event.aborted ? notify : undefined;
+		notify = undefined; completed = false;
 		runActive = firstUser = false;
 		cancelChoice();
 		if (sessionId !== next.sessionManager.getSessionId()) { changeSession(_event,next); return; }
@@ -439,6 +446,7 @@ export default function (pi: ExtensionAPI) {
 			append({kind:"stopped",text:"已停止回复"});
 		}
 		ctx = next; partial = partialProgress = ""; phase = "idle"; busyUntil = 0; stopping = false; settleTools(); publish();
+		if (recipient) write({type:"completed",session:sessionId,round,notify:recipient});
 	});
 	pi.on("message_update", ({message,assistantMessageEvent}) => {
 		if (!connected) return;

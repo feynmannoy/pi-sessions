@@ -1,9 +1,10 @@
 //! Shared transport for the loopback harness and the opt-in LAN workbench.
 mod lan;
 mod markdown;
+mod push;
 mod tls;
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{DefaultBodyLimit, Path as RoutePath, State},
     http::{HeaderName, Request, StatusCode, header},
     middleware::{self, Next},
@@ -100,7 +101,7 @@ struct Security {
 
 type BrowserRequest = Request<axum::body::Body>;
 
-async fn guard(State(security): State<Security>, req: BrowserRequest, next: Next) -> Response {
+async fn guard(State(security): State<Security>, mut req: BrowserRequest, next: Next) -> Response {
     let headers = req.headers();
     let value = |key: HeaderName| headers.get(key).and_then(|v| v.to_str().ok());
     if value(header::HOST) != Some(&security.host) {
@@ -123,7 +124,12 @@ async fn guard(State(security): State<Security>, req: BrowserRequest, next: Next
                             line.split(';')
                                 .find_map(|cookie| cookie.trim().strip_prefix("pis_device="))
                         })
-                        .is_some_and(|token| pairing.lock().unwrap().authorized(token))
+                        .filter(|token| pairing.lock().unwrap().authorized(token))
+                        .map(str::to_owned)
+                        .is_some_and(|token| {
+                            req.extensions_mut().insert(push::Device(token));
+                            true
+                        })
             }
         };
         if !authorized {
@@ -134,7 +140,7 @@ async fn guard(State(security): State<Security>, req: BrowserRequest, next: Next
     response.headers_mut().extend([
         (header::CACHE_CONTROL, "no-store".parse().unwrap()),
         (header::REFERRER_POLICY, "no-referrer".parse().unwrap()),
-        (header::CONTENT_SECURITY_POLICY, "default-src 'none'; script-src 'self'; connect-src 'self'; img-src 'self' blob:; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'".parse().unwrap()),
+        (header::CONTENT_SECURITY_POLICY, "default-src 'none'; script-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; img-src 'self' blob:; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'".parse().unwrap()),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap()),
     ]);
     response
@@ -412,6 +418,7 @@ struct Snapshot {
 struct Hub {
     windows: Mutex<BTreeMap<u64, (Snapshot, mpsc::Sender<Command>)>>,
     sequence: AtomicU64,
+    push: Option<Arc<push::Push>>,
 }
 
 #[derive(Serialize)]
@@ -423,6 +430,8 @@ enum Operation {
         images: Vec<Upload>,
         #[serde(skip_serializing_if = "Option::is_none")]
         file: Option<PathBuf>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        notify: Option<String>,
     },
     Rename {
         name: String,
@@ -453,6 +462,11 @@ struct Command {
 enum FromPi {
     State {
         snapshot: Snapshot,
+    },
+    Completed {
+        session: String,
+        round: u64,
+        notify: String,
     },
     Ack {
         request: u64,
@@ -555,6 +569,7 @@ async fn relay(hub: &Hub, window: u64, stream: UnixStream) -> io::Result<()> {
     let (send, mut receive) = mpsc::channel::<Command>(4);
     let mut pending = None::<(u64, oneshot::Sender<Result<bool, String>>)>;
     let mut sequence = 0;
+    let mut last_completion = 0;
     loop {
         tokio::select! {
             line = lines.next_line() => {
@@ -592,6 +607,23 @@ async fn relay(hub: &Hub, window: u64, stream: UnixStream) -> io::Result<()> {
                             }
                         }
                         windows.insert(window,(snapshot,send.clone()));
+                    }
+                    FromPi::Completed { session, round, notify } => {
+                        if let Some(push) = &hub.push && round > last_completion {
+                            let path = hub.windows.lock().unwrap().get(&window)
+                                .filter(|(snapshot, _)| snapshot.session == session && snapshot.round == round)
+                                .map(|(snapshot, _)| snapshot.file.as_ref().map_or_else(
+                                    || "/".to_owned(),
+                                    |file| format!("/?session={}", push.session_link(file)),
+                                ));
+                            if let Some(path) = path {
+                                last_completion = round;
+                                let push = push.clone();
+                                tokio::spawn(async move {
+                                    let _ = push.send(&notify, &path).await;
+                                });
+                            }
+                        }
                     }
                     FromPi::Ack { request, error, queued } => {
                         if pending.as_ref().is_some_and(|(id, _)| *id == request)
@@ -667,11 +699,12 @@ struct Upload {
 }
 
 impl PromptInput {
-    fn operation(self, file: Option<PathBuf>) -> Operation {
+    fn operation(self, file: Option<PathBuf>, notify: Option<String>) -> Operation {
         Operation::Prompt {
             text: self.text,
             images: self.images,
             file,
+            notify,
         }
     }
 
@@ -711,13 +744,15 @@ fn reject(status: StatusCode, text: impl Into<String>) -> Rejected {
 async fn prompt(
     State(hub): State<Arc<Hub>>,
     RoutePath(window): RoutePath<u64>,
+    device: Option<Extension<push::Device>>,
     Json(input): Json<Input>,
 ) -> Result<StatusCode, Rejected> {
+    let notify = device.and_then(|Extension(device)| hub.push.as_ref()?.recipient(&device));
     let queued = perform(
         &hub,
         window,
         input.session,
-        input.prompt.validate()?.operation(None),
+        input.prompt.validate()?.operation(None, notify),
     )
     .await?;
     Ok(if queued {

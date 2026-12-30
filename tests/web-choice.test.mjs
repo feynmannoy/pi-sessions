@@ -43,7 +43,7 @@ test('Unix 桥接绑定请求、会话、轮次；保留等待状态并只结算
  }
  const connect=await listen();
  const previous=process.env.PIS_WEB_SOCKET;process.env.PIS_WEB_SOCKET=path;
- try{bridge({events,on:(name,fn)=>handlers.set(name,fn),registerTool(){},getSessionName(){}});}
+ try{bridge({events,on:(name,fn)=>handlers.set(name,fn),registerTool(){},getSessionName(){},sendUserMessage(){}});}
  finally{if(previous===undefined)delete process.env.PIS_WEB_SOCKET;else process.env.PIS_WEB_SOCKET=previous;}
  const ctx={cwd,isIdle:()=>false,abort:()=>aborted++,sessionManager:{getSessionId:()=>session,getSessionFile:()=>undefined,getBranch:()=>[]}};
  const emit=(name,event={})=>handlers.get(name)(event,ctx);
@@ -86,4 +86,21 @@ test('Unix 桥接绑定请求、会话、轮次；保留等待状态并只结算
  assert.equal(switched.closed(),true);assert.equal((await switchedResult).status,'cancelled');
  assert.ok((await select(fourth,{session:'one'})).error);
  assert.equal((await snapshot(s=>s.session==='two'&&!s.choice)).choiceReceipt,undefined);
+
+ await t.test('只有网页提交的正常轮次发送一次完成事件',async()=>{
+  const notify='a'.repeat(48);
+  const settle=(outcome,aborted=false)=>{
+   emit('agent_before_settle',{outcome});emit('agent_settled',{aborted});
+  };
+  for(const [fromWeb,outcome,aborted] of [[false,'completed',false],[true,'error',false],[true,'completed',true],[true,'completed',false],[false,'completed',false]]){
+   emit('agent_start');
+   if(fromWeb)assert.equal((await command({type:'prompt',text:'from web',notify})).error,undefined);
+   settle(outcome,aborted);
+  }
+  // An ack after the events is a barrier for every earlier message on this socket.
+  await command({type:'unsupported'});
+  const sent=frames.filter(frame=>frame.type==='completed');
+  assert.equal(sent.length,1);
+  assert.deepEqual(sent[0],{type:'completed',session:'two',round:fourth.round+4,notify});
+ });
 });

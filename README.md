@@ -73,6 +73,12 @@ pis
 
 服务只绑定一个本机地址，不使用明文 HTTP。默认根证书存放于 `$XDG_STATE_HOME/pis/web/`，未设置时用 `~/.local/state/pis/web/`。根证书的 SHA-256 指纹显示在配对弹窗中。`pis` 为当前 IP 签发并定期续签服务器证书；只要保留原来的根证书，重启或换 IP 都不用在手机上重新安装。根证书与配对码相互独立，重启服务仍需重新配对。也可在启动管理器前设 `PIS_WEB_CERT` 与 `PIS_WEB_KEY`，使用手机已信任、且包含该局域网 IP 的 PEM 证书和私钥，此时不生成本地根证书。若自动选中了 VPN 等接口，可在启动管理器前用 `PIS_WEB_BIND` 指定 Wi-Fi 的 IPv4 地址；默认尝试 `8765`，仅在端口占用时逐个尝试至 `8785`，仍无法绑定则由系统分配临时端口。显式设置 `PIS_WEB_PORT` 时不自动换端口。不应将这个服务转发到公网。
 
+### 完成通知（iPhone）
+
+用 iOS 16.4 或更新版本将 `pis` 添加到主屏幕，从图标打开后配对，点会话列表右上角、连接状态左侧的「通知」并授权。绿灯表示开启，红灯表示关闭，再点一次即可切换。只有本设备从网页发起的正常回复会收到「客服小祥已经完成工作」，通知不含对话内容。点通知可回到仍在列表里的会话；查看回复时手机仍须能连接局域网服务。
+
+`pis` 需保持局域网服务开启，电脑需能出站访问苹果推送服务。推送与当前配对绑定，重新配对后需要重新开启；关闭服务会撤销通知。主屏幕和锁屏通知使用 `src/web/avatars/pi.jpg`；更换头像后要重新构建，iPhone 可能需要重新添加主屏幕图标。
+
 带 Chrome 的隔离回归：`python3 tests/pty_regression.py target/debug/pis Regression.test_web_hotkey_pairs_to_a_window_opened_before_the_server`，可用 `CHROME_BIN` 指定 Chrome 路径。原 `--web PORT` / `--web-url` 仅保留用于本机调试，不是手机的入口。
 
 ## TODO 实现进度

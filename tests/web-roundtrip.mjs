@@ -124,6 +124,7 @@ try {
   await until(()=>js(`!!document.querySelector('#connect:not([hidden])')`),'未配对首页');
   assert.equal(await js(`fetch('/api/workbench').then(r=>r.status)`),401);
   assert.equal(await post('/api/sessions',{path:'/tmp'}),401,'手填路径仍需配对');
+  assert.equal(await js(`fetch('/api/push').then(r=>r.status)`),401,'推送设置需要已配对设备');
   assert.equal(await post('/api/windows/1/choice',{session:'fake',round:1,choiceId:'fake',optionId:'no'}),401);
   await js(`document.getElementById('connect').click()`);
   await shot('pis-lan-pair.png');
@@ -133,6 +134,30 @@ try {
   await pair(code);
   await until(()=>js(`!document.getElementById('connected').hidden`),'配对成功');
   assert.equal(await js(`fetch('/api/pair',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:${JSON.stringify(code)}})}).then(r=>r.status)`),410);
+  await until(()=>js(`!!pushSetup&&!$('push-toggle').disabled`),'推送设置与 Service Worker 已就绪');
+  const pushBadge=()=>js(`{const b=$('push-toggle');[b.textContent.trim(),b.getAttribute('aria-pressed'),getComputedStyle(b.querySelector('.dot')).backgroundColor,b.nextElementSibling.id,$('push-status').hidden]}`);
+  assert.deepEqual(await pushBadge(),['通知','false','rgb(151, 59, 48)','connected',true]);
+  assert.equal(await js(`!!$('push-test')||!!$('push-controls')`),false,'没有单独的通知区域或测试按钮');
+  // Test browser enrollment and revocation without subscribing a real device or contacting an external provider.
+  await js(`(async()=>{
+   const pair=await crypto.subtle.generateKey({name:'ECDH',namedCurve:'P-256'},true,['deriveBits']);
+   const key=new Uint8Array(await crypto.subtle.exportKey('raw',pair.publicKey));
+   const b64=bytes=>btoa(String.fromCharCode(...bytes)).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
+   PushManager.prototype.subscribe=async options=>{
+    if(options.applicationServerKey.length!==65||!options.userVisibleOnly)throw Error('Web Push options');
+    return {toJSON:()=>({endpoint:'https://web.push.apple.com/fixture',keys:{p256dh:b64(key),auth:b64(new Uint8Array(16))}}),unsubscribe:async()=>true};
+   };
+  })()`);
+  await click('push-toggle');
+  await until(()=>js(`$('push-toggle').getAttribute('aria-pressed')==='true'&&!$('push-toggle').disabled`),'完成通知开启');
+  assert.deepEqual(await pushBadge(),['通知','true','rgb(33, 99, 76)','connected',true]);
+  assert.ok(await js(`fetch('/api/push').then(r=>r.json()).then(s=>s.enabled)`));
+  await click('push-toggle');
+  await until(()=>js(`$('push-toggle').getAttribute('aria-pressed')==='false'&&!$('push-toggle').disabled`),'完成通知关闭');
+  assert.deepEqual(await pushBadge(),['通知','false','rgb(151, 59, 48)','connected',true]);
+  assert.equal(await post('/api/push/test',{}),404,'不再提供测试通知');
+  assert.deepEqual(await js(`(async()=>{const manifest=await fetch('/manifest.webmanifest').then(r=>r.json()), image=new Image();image.src=manifest.icons[0].src;await image.decode();return [manifest.icons[0].sizes,image.naturalWidth,image.naturalHeight]})()`),['192x192',192,192]);
+  assert.equal(await js(`fetch('/api/push').then(r=>r.json()).then(s=>s.enabled)`),false);
   const before=await listing();
   [archive]=before.history; [original]=before.live;
   await until(()=>js(`!!document.querySelector('[data-id]:not([data-id^="@"])')`),'历史会话');
@@ -146,8 +171,9 @@ try {
   assert.equal(await post('/api/sessions',{directory:'/arbitrary/from-browser'}),400);
   assert.equal(await post('/api/sessions',{path:'relative/path'}),400);
   await gesture(`[data-more="${archive.id}"]`,'tap');await sheet(archive.title);
-  await click('menu-cancel');await rowClick(archive.id);
-  await until(async()=>(await thread())?.includes('history-only'),'可读取原生历史');
+  await click('menu-cancel');
+  await call('Page.navigate',{url:new URL(`/?session=${archive.id}`,url).href});
+  await until(async()=>(await thread())?.includes('history-only'),'通知链接可打开原生历史');
   assert.deepEqual((await listing()).live.map(r=>r.id),[original.id],'查看历史不会启动 Pi');
   assert.equal(await js(`getComputedStyle(document.querySelector('#thread .message')).webkitUserSelect`),'text');
   assert.equal(await js(`getComputedStyle(document.querySelector('#title-edit')).webkitUserSelect`),'none');

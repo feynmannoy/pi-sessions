@@ -18,6 +18,7 @@ rcgen = { version = "0.14", default-features = false, features = ["pem", "ring",
 ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+sad-web-push = "0.12"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 tempfile = "3"
