@@ -82,6 +82,15 @@ try {
   else if(!swipe)await sleep(600);
   await call('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
  }
+ async function drag(x,y,dx,dy,held){
+  await call('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y}]});
+  for(let i=1;i<=5;i++){
+   await call('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:x+dx*i/5,y:y+dy*i/5}]});
+   await sleep(30);
+  }
+  await sleep(150);if(held)await held();
+  await call('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});await sleep(150);
+ }
  const sheet=title=>until(()=>js(`document.getElementById('session-sheet').open&&document.getElementById('sheet-title').textContent===${JSON.stringify(title)}`),title);
  const back=()=>click('back');
  let archive, original;
@@ -99,6 +108,7 @@ try {
  if(lan){
   await until(()=>js(`!!document.querySelector('#connect:not([hidden])')`),'未配对首页');
   assert.equal(await js(`fetch('/api/workbench').then(r=>r.status)`),401);
+  assert.equal(await post('/api/sessions',{path:'/tmp'}),401,'手填路径仍需配对');
   await js(`document.getElementById('connect').click()`);
   await shot('pis-lan-pair.png');
   const pair=code=>js(`{document.getElementById('code').value=${JSON.stringify(code)};document.getElementById('pair-submit').click();}`);
@@ -118,10 +128,39 @@ try {
   assert.deepEqual(await badge(),[false,'已连接','rgb(33, 99, 76)']);
   await shot('pis-lan-workbench.png');
   assert.equal(await post('/api/sessions',{directory:'/arbitrary/from-browser'}),400);
-  await rowClick(archive.id);
+  assert.equal(await post('/api/sessions',{path:'relative/path'}),400);
+  await gesture(`[data-more="${archive.id}"]`,'tap');await sheet(archive.title);
+  await click('menu-cancel');await rowClick(archive.id);
   await until(async()=>(await thread())?.includes('history-only'),'可读取原生历史');
   assert.deepEqual((await listing()).live.map(r=>r.id),[original.id],'查看历史不会启动 Pi');
-  await back();
+  assert.equal(await js(`getComputedStyle(document.querySelector('#thread .message')).webkitUserSelect`),'text');
+  assert.equal(await js(`getComputedStyle(document.querySelector('#title-edit')).webkitUserSelect`),'none');
+  await js(`{
+   state.items=Array.from({length:4},(_,j)=>[
+    {kind:'user',text:'滚动热区回归'},
+    ...Array.from({length:13},(_,i)=>({kind:'tool',tool:{id:'qa-'+j+'-'+i,name:'read',state:'done',args:'{}'}})),
+    {kind:'assistant',text:'链外正文'}
+   ]).flat();renderChat();
+   const c=$('chat'), a=c.querySelector('.reply-turn:last-child .activity-scroll');
+   c.scrollTop+=a.getBoundingClientRect().top-c.getBoundingClientRect().top-80;
+   a.scrollTop=140;
+  }`);
+  const scrolls=()=>js(`{const c=$('chat'),a=c.querySelector('.reply-turn:last-child .activity-scroll'),r=a.getBoundingClientRect();[c.scrollTop,a.scrollTop,Math.round(r.top)+90,Math.round(r.right)]}`);
+  const bars=()=>js(`[...document.querySelectorAll('#chat [data-scrolling],#chat[data-scrolling]')].map(el=>el.id||el.className)`);
+  const [outer,inner,y,right]=await scrolls();
+  assert.deepEqual(await bars(),[],'渲染定位不显示滚动条');
+  await drag(right-35,y,0,55,async()=>assert.deepEqual(await bars(),['activity-scroll']));
+  const [middle,inside,afterY]=await scrolls();
+  assert.equal(middle,outer);assert.ok(inside<inner-25,'链内只滚这一轮');
+  assert.deepEqual(await bars(),[],'松手后隐藏滚动条');
+  await drag(12,afterY,0,65,async()=>assert.deepEqual(await bars(),['chat'],`整段热区：${JSON.stringify(await scrolls())}，触点：${await js(`document.elementFromPoint(12,${afterY})?.id`)}`));
+  const [over,heldInside,boundY]=await scrolls();assert.ok(over<middle-25);assert.equal(heldInside,inside);
+  await js(`document.querySelector('.reply-turn:last-child .activity-scroll').scrollTop=0`);
+  await drag(right-35,boundY,0,55);
+  assert.equal((await scrolls())[0],over,'单轮到边界也不带动外层');
+  const swipeY=await js(`Math.round($('chat').getBoundingClientRect().top)+160`);
+  await drag(80,swipeY,105,0);assert.equal(await js(`$('home').hidden`),true,'正文内横划不返回');
+  await drag(12,swipeY,105,0);await until(()=>js(`!$('home').hidden`),'聊天左缘右划返回列表');
   await openLive();
  }
  try{
@@ -140,6 +179,14 @@ try {
   assert.ok(await statusbarOneLine(),'状态栏保持单行');
   await call('Emulation.setDeviceMetricsOverride',{width:320,height:640,deviceScaleFactor:1,mobile:true});
   assert.ok(await statusbarOneLine(),'窄屏状态栏保持单行');
+  assert.ok(await js(`(()=>{const old=state.branch;state.branch='feature/'+('very-long-branch-'.repeat(8));updateUsage();const model=$('current-model'), ctx=$('context');const readable=model.clientWidth>=model.scrollWidth&&ctx.clientWidth>0&&ctx.getBoundingClientRect().right<=innerWidth;state.branch=old;updateUsage();return readable})()`),'长分支不挤掉模型或 ctx');
+  assert.equal(await js(`!!$('switch-model').querySelector('svg')`),false);
+  await click('workspace');
+  await until(()=>js(`$('workspace-picker').matches(':popover-open')`),'工作区详情可打开');
+  assert.deepEqual(await js(`[$('workspace-branch').textContent,$('workspace-cache-value').textContent]`),['feature-test','1k']);
+  await js(`$('workspace-picker').hidePopover()`);
+  const command='dir=$(mktemp -d /tmp/pi-desktop.XXXXXX) && screencapture -x "$dir/desktop.png" && ls -l "$dir/desktop.png"';
+  assert.deepEqual(await js(`(()=>{const command=${JSON.stringify(command)},row=toolRow({tool:{id:'qa',name:'bash',state:'done',args:JSON.stringify({command})}},new Set());return [row.querySelector('.tool-title').textContent,row.querySelector('pre').textContent,bashLabel('mkdir -d'),bashLabel('-d'),bashLabel('# Intent: example\\nFOO=1 /usr/bin/mkdir -p')]})()`),['运行命令 mktemp',`$ ${command}`,'mkdir','','mkdir']);
   assert.ok(await js(`{const table=document.querySelector('#thread .table-scroll');table.scrollWidth>table.clientWidth&&table.tabIndex===0&&table.getBoundingClientRect().right<=innerWidth}`),'宽表格只在消息内横向滚动');
   await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
   const summaryText=index=>js(`document.querySelectorAll('#thread details.tool')[${index}].querySelector('summary').textContent`);
@@ -248,8 +295,20 @@ try {
   assert.equal(await js(`Array.from(document.querySelectorAll('article.mine .message')).filter(x=>x.textContent.trim()==='resume-once').length`),1);
   await back();
   await click('new-session'); await sheet('新建会话');
-  await input('folder',(await listing()).directories[0].id); await click('save-session');
-  await until(()=>js(`!document.getElementById('prompt').disabled`),'新窗口接入');
+  assert.deepEqual(await js(`[$('folder').tagName,$('save-session').disabled,document.activeElement.id,getComputedStyle($('sheet-title')).outlineStyle]`),['INPUT',true,'sheet-title','none']);
+  await shot('pis-lan-new-session.png');
+  await call('Emulation.setDeviceMetricsOverride',{width:320,height:280,deviceScaleFactor:1,mobile:true});
+  await until(()=>js(`{const d=$('session-sheet'),r=d.getBoundingClientRect();r.top>=0&&r.bottom<=visualViewport.height+1&&d.scrollHeight>d.clientHeight}`),'视口变矮时创建弹窗可滚动');
+  await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
+  const common=(await listing()).directories[0].path, typed=process.env.PIS_TEST_TYPED_DIRECTORY;
+  assert.ok(typed&&!(await listing()).directories.some(dir=>dir.path===typed),'手填目录之前不在列表内');
+  await input('folder',common);
+  await js(`document.querySelector('.folder-option').click()`);
+  assert.equal(await js(`$('folder').value`),common,'点击常用目录填入输入框');
+  await input('folder',`${typed}/missing`);await click('save-session');
+  await until(()=>js(`!$('folder-error').hidden&&$('folder').getAttribute('aria-invalid')==='true'`),'目录无效时弹窗内提示');
+  await input('folder',typed);await click('save-session');
+  await until(()=>js(`!$('prompt').disabled&&state?.directory===${JSON.stringify(typed)}`),'新窗口接入手填的原样目录');
   await gesture('#title-edit'); await sheet('重命名会话');
   await input('session-name','待归档窗口'); await click('save-session');
   await until(()=>js(`document.getElementById('title-edit').textContent==='待归档窗口'&&!document.getElementById('session-sheet').open`),'运行中改名成功');

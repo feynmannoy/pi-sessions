@@ -201,6 +201,9 @@ class Regression(unittest.TestCase):
             (rig.root / 'bin/pi').write_bytes((fixtures / 'web-pi-fixture.mjs').read_bytes())
             rig.env['PIS_WEB_BIND'] = '127.0.0.1'
             rig.env['PIS_TEST_IMAGE'] = str(fixtures.parent / 'src/web/avatars/pi.jpg')
+            typed_directory = rig.root / 'typed #{session_name} 工作目录'
+            typed_directory.mkdir()
+            rig.env['PIS_TEST_TYPED_DIRECTORY'] = str(typed_directory.resolve())
             rig.env.pop('PIS_WEB_PORT', None)
             listener = socket.socket()
             self.addCleanup(listener.close)

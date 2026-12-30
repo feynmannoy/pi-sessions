@@ -724,7 +724,18 @@ impl Manager {
             .or_else(|| session.map(|item| item.cwd.as_path()))
             .filter(|cwd| cwd.is_dir())
         {
-            new.arg("-c").arg(cwd);
+            // tmux expands formats in -c, but a selected directory is a literal path.
+            let bytes = cwd.as_os_str().as_encoded_bytes();
+            new.arg("-c");
+            if bytes.contains(&b'#') {
+                let escaped: Vec<_> = bytes
+                    .iter()
+                    .flat_map(|&byte| std::iter::once(byte).chain((byte == b'#').then_some(byte)))
+                    .collect();
+                new.arg(path_from_bytes(&escaped));
+            } else {
+                new.arg(cwd);
+            }
         }
         new.arg("-e")
             .arg(format!("PIS_TMUX_PICKER={}", self.picker));

@@ -851,7 +851,31 @@ fn name(input: String) -> Result<String, Rejected> {
 
 #[derive(Deserialize)]
 struct Create {
-    directory: String,
+    directory: Option<String>,
+    path: Option<String>,
+}
+
+fn typed_directory(input: &str, home: Option<&Path>) -> Result<PathBuf, Rejected> {
+    let input = input.trim();
+    if input.chars().any(char::is_control) {
+        return Err(reject(StatusCode::BAD_REQUEST, "目录路径含有无效字符。"));
+    }
+    let path = Path::new(input);
+    let path = if path.is_absolute() {
+        path.to_path_buf()
+    } else if let Ok(relative) = path.strip_prefix("~") {
+        home.map(|home| home.join(relative))
+            .ok_or_else(|| reject(StatusCode::BAD_REQUEST, "无法找到电脑上的主目录。"))?
+    } else {
+        return Err(reject(
+            StatusCode::BAD_REQUEST,
+            "请输入绝对路径，或以 ~/ 开头的目录路径。",
+        ));
+    };
+    path.canonicalize()
+        .ok()
+        .filter(|cwd| cwd.is_dir())
+        .ok_or_else(|| reject(StatusCode::CONFLICT, "工作目录不存在或不可访问。"))
 }
 
 async fn create(
@@ -859,14 +883,18 @@ async fn create(
     Json(input): Json<Create>,
 ) -> Result<Json<serde_json::Value>, Rejected> {
     let id = blocking(move || {
-        let cwd = state
-            .listing()
-            .map_err(io_rejected)?
-            .directories
-            .into_iter()
-            .find(|entry| entry.id == input.directory)
-            .map(|entry| PathBuf::from(entry.path))
-            .ok_or_else(|| reject(StatusCode::BAD_REQUEST, "请选择电脑提供的工作目录。"))?;
+        let cwd = match (input.directory, input.path) {
+            (Some(id), None) => state
+                .listing()
+                .map_err(io_rejected)?
+                .directories
+                .into_iter()
+                .find(|entry| entry.id == id)
+                .map(|entry| PathBuf::from(entry.path))
+                .ok_or_else(|| reject(StatusCode::BAD_REQUEST, "请选择电脑提供的工作目录。"))?,
+            (None, Some(path)) => typed_directory(&path, env::home_dir().as_deref())?,
+            _ => return Err(reject(StatusCode::BAD_REQUEST, "请选择或填写工作目录。")),
+        };
         if !cwd.is_dir() {
             return Err(reject(StatusCode::CONFLICT, "工作目录已不可用。"));
         }
@@ -1091,6 +1119,34 @@ mod tests {
             directory_label(Path::new("/Users/demo/project"), None),
             "/Users/demo/project"
         );
+    }
+
+    #[test]
+    fn typed_work_directory_must_be_an_existing_absolute_or_home_path() {
+        let home = tempfile::tempdir().unwrap();
+        let project = home.path().join("带空格 的项目");
+        std::fs::create_dir(&project).unwrap();
+        let file = home.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        let real = project.canonicalize().unwrap();
+        let home = Some(home.path());
+        assert_eq!(
+            typed_directory(project.to_str().unwrap(), home),
+            Ok(real.clone())
+        );
+        assert_eq!(typed_directory("~/带空格 的项目/", home), Ok(real));
+        for invalid in ["", "relative/path", "~other/project", "~/bad\0name"] {
+            assert_eq!(
+                typed_directory(invalid, home).unwrap_err().0,
+                StatusCode::BAD_REQUEST
+            );
+        }
+        for invalid in ["~/missing", file.to_str().unwrap()] {
+            assert_eq!(
+                typed_directory(invalid, home).unwrap_err().0,
+                StatusCode::CONFLICT
+            );
+        }
     }
 
     #[test]
