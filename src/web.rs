@@ -1,5 +1,6 @@
 //! Shared transport for the loopback harness and the opt-in LAN workbench.
 mod lan;
+mod markdown;
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path as RoutePath, State},
@@ -143,6 +144,47 @@ struct Item {
     text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tool: Option<Tool>,
+    #[serde(default, skip_deserializing, skip_serializing_if = "String::is_empty")]
+    html: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    image: Option<Image>,
+}
+
+impl Item {
+    fn render_markdown(&mut self) {
+        if matches!(self.kind.as_str(), "assistant" | "user" | "progress") {
+            self.html = markdown::render(&self.text);
+        }
+    }
+}
+
+fn find_image<'a>(items: &'a [Item], id: &str) -> Option<&'a Image> {
+    items.iter().rev().find_map(|item| {
+        let tool = item.tool.as_ref()?;
+        (tool.id == id && tool.name == "read")
+            .then_some(item.image.as_ref())
+            .flatten()
+    })
+}
+
+const MAX_IMAGE_BASE64: usize = (2 * 1024 * 1024_usize).div_ceil(3) * 4;
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Image {
+    #[serde(rename = "mimeType")]
+    mime_type: String,
+    #[serde(default, skip_serializing)]
+    data: Arc<str>,
+}
+
+impl Image {
+    fn supported(&self) -> bool {
+        matches!(
+            self.mime_type.as_str(),
+            "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+        ) && !self.data.is_empty()
+            && self.data.len() <= MAX_IMAGE_BASE64
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -192,8 +234,12 @@ struct Snapshot {
     items: Vec<Item>,
     status: String,
     partial: String,
+    #[serde(default, skip_deserializing, skip_serializing_if = "String::is_empty")]
+    partial_html: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     partial_progress: String,
+    #[serde(default, skip_deserializing, skip_serializing_if = "String::is_empty")]
+    partial_progress_html: String,
     #[serde(default)]
     round: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -336,7 +382,31 @@ async fn relay(hub: &Hub, window: u64, stream: UnixStream) -> io::Result<()> {
             line = lines.next_line() => {
                 let Some(line) = line? else { break; };
                 match serde_json::from_str(&line)? {
-                    FromPi::State { snapshot } => { hub.windows.lock().unwrap().insert(window,(snapshot,send.clone())); }
+                    FromPi::State { mut snapshot } => {
+                        snapshot.partial_html = markdown::render(&snapshot.partial);
+                        snapshot.partial_progress_html = markdown::render(&snapshot.partial_progress);
+                        for item in &mut snapshot.items {
+                            item.render_markdown();
+                        }
+                        let mut windows = hub.windows.lock().unwrap();
+                        let previous = windows.get(&window).map(|(old,_)| old)
+                            .filter(|old| old.session == snapshot.session);
+                        for item in &mut snapshot.items {
+                            let Some(tool) = item.tool.as_ref().filter(|t| t.name == "read") else {
+                                item.image = None;
+                                continue;
+                            };
+                            if let Some(mut image) = item.image.take() {
+                                if image.data.is_empty()
+                                    && let Some(old) = previous.and_then(|old| find_image(&old.items, &tool.id))
+                                    && image.mime_type == old.mime_type {
+                                    image.data = old.data.clone();
+                                }
+                                item.image = image.supported().then_some(image);
+                            }
+                        }
+                        windows.insert(window,(snapshot,send.clone()));
+                    }
                     FromPi::Ack { request, error } => {
                         if pending.as_ref().is_some_and(|(id, _)| *id == request)
                             && let Some((_, result)) = pending.take() {

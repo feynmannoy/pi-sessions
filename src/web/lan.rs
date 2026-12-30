@@ -1,6 +1,6 @@
 use super::{
-    Access, Hub, Item, Operation, Rejected, Security, Service, Tool, Usage, hex, perform,
-    prompt_text, random_token, reject, router, script,
+    Access, Hub, Image, Item, Operation, Rejected, Security, Service, Tool, Usage, find_image, hex,
+    perform, prompt_text, random_token, reject, router, script,
 };
 use crate::{
     ops::{self, Pi},
@@ -14,6 +14,7 @@ use axum::{
     response::{Html, IntoResponse, Response},
     routing::{get, post},
 };
+use base64::{Engine, engine::general_purpose::STANDARD};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, pem::PemObject};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -93,6 +94,8 @@ impl LanBridge {
             .route("/api/live/{id}", post(live_action))
             .route("/api/history/{id}", get(history).post(history_action))
             .route("/api/history/{id}/prompt", post(resume_prompt))
+            .route("/api/history/{id}/image/{tool}", get(history_image))
+            .route("/api/windows/{id}/image/{session}/{tool}", get(live_image))
             .with_state(state);
         let app = router(
             hub.clone(),
@@ -561,6 +564,16 @@ impl Workbench {
             project_history(&mut items, message)
         })
         .ok()?;
+        let mut image_count = 0;
+        for item in items.iter_mut().rev() {
+            item.render_markdown();
+            if item.image.is_some() {
+                image_count += 1;
+                if image_count > 4 {
+                    item.image = None;
+                }
+            }
+        }
         Some((session, items.into(), usage))
     }
 }
@@ -621,6 +634,8 @@ fn project_history(items: &mut std::collections::VecDeque<Item>, message: &serde
                     kind: "progress".into(),
                     text,
                     tool: None,
+                    html: String::new(),
+                    image: None,
                 });
             }
         }
@@ -634,6 +649,8 @@ fn project_history(items: &mut std::collections::VecDeque<Item>, message: &serde
                 kind: role.into(),
                 text,
                 tool: None,
+                html: String::new(),
+                image: None,
             });
         }
         if role == "assistant" {
@@ -650,6 +667,8 @@ fn project_history(items: &mut std::collections::VecDeque<Item>, message: &serde
                 push(Item {
                     kind: "tool".into(),
                     text: String::new(),
+                    html: String::new(),
+                    image: None,
                     tool: Some(Tool {
                         id: id.into(),
                         name: clip(name, 80),
@@ -663,11 +682,22 @@ fn project_history(items: &mut std::collections::VecDeque<Item>, message: &serde
     } else if role == "toolResult"
         && let Some(id) = message["toolCallId"].as_str()
     {
-        if let Some((item, tool)) = items.iter_mut().rev().find_map(|item| {
-            let tool = item.tool.as_mut().filter(|tool| tool.id == id)?;
-            Some((&mut item.text, tool))
-        }) {
-            *item = visible_text(&message["content"], 3000, None);
+        if let Some(item) = items
+            .iter_mut()
+            .rev()
+            .find(|item| item.tool.as_ref().is_some_and(|tool| tool.id == id))
+            && let Some(tool) = &mut item.tool
+        {
+            item.text = visible_text(&message["content"], 3000, None);
+            if tool.name == "read" {
+                item.image = message["content"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|block| block["type"] == "image")
+                    .filter_map(|block| serde_json::from_value::<Image>(block.clone()).ok())
+                    .find(Image::supported);
+            }
             tool.state = if message["isError"] == true {
                 "failed"
             } else {
@@ -732,6 +762,59 @@ async fn history(
     Ok(Json(
         json!({"title":session.title,"directory":session.cwd,"items":items,"usage":usage}),
     ))
+}
+
+async fn live_image(
+    State(state): State<Arc<Workbench>>,
+    RoutePath((id, session, tool)): RoutePath<(u64, String, String)>,
+) -> Result<Response, StatusCode> {
+    let image = state
+        .hub
+        .windows
+        .lock()
+        .unwrap()
+        .get(&id)
+        .filter(|(snapshot, _)| snapshot.session == session)
+        .and_then(|(snapshot, _)| find_image(&snapshot.items, &tool))
+        .cloned()
+        .ok_or(StatusCode::NOT_FOUND)?;
+    image_response(image)
+}
+
+async fn history_image(
+    State(state): State<Arc<Workbench>>,
+    RoutePath((id, tool)): RoutePath<(String, String)>,
+) -> Result<Response, StatusCode> {
+    tokio::task::spawn_blocking(move || {
+        let (_, items, _) = state.archived(&id).ok_or(StatusCode::NOT_FOUND)?;
+        image_response(
+            find_image(&items, &tool)
+                .cloned()
+                .ok_or(StatusCode::NOT_FOUND)?,
+        )
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+}
+
+fn image_response(image: Image) -> Result<Response, StatusCode> {
+    if !image.supported() {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let bytes = STANDARD
+        .decode(image.data.as_bytes())
+        .map_err(|_| StatusCode::NOT_FOUND)?;
+    let valid = match image.mime_type.as_str() {
+        "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "image/jpeg" => bytes.starts_with(b"\xff\xd8\xff"),
+        "image/gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
+        "image/webp" => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"),
+        _ => false,
+    };
+    if !valid || bytes.len() > 2 * 1024 * 1024 {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    Ok(([(header::CONTENT_TYPE, image.mime_type)], bytes).into_response())
 }
 
 fn io_rejected(error: io::Error) -> Rejected {

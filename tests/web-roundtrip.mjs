@@ -140,11 +140,13 @@ try {
   assert.ok(await statusbarOneLine(),'状态栏保持单行');
   await call('Emulation.setDeviceMetricsOverride',{width:320,height:640,deviceScaleFactor:1,mobile:true});
   assert.ok(await statusbarOneLine(),'窄屏状态栏保持单行');
+  assert.ok(await js(`{const table=document.querySelector('#thread .table-scroll');table.scrollWidth>table.clientWidth&&table.tabIndex===0&&table.getBoundingClientRect().right<=innerWidth}`),'宽表格只在消息内横向滚动');
   await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
   const summaryText=index=>js(`document.querySelectorAll('#thread details.tool')[${index}].querySelector('summary').textContent`);
   assert.ok((await summaryText(0)).includes('读取 lan.html'));
   assert.ok(!(await summaryText(0)).includes('src/web'));
-  assert.ok(!(await summaryText(1)).includes('cargo'));
+  assert.ok((await summaryText(1)).includes('运行命令 cargo'));
+  assert.ok(!(await summaryText(1)).includes('fmt --check'));
   assert.ok(await js(`!document.querySelector('#thread .tool-sub')`),'工具折叠行不显示小字');
   await js(`document.querySelectorAll('#thread details.tool')[0].querySelector('summary').click();document.querySelectorAll('#thread details.tool')[1].querySelector('summary').click();`);
   assert.ok(await js(`(()=>{const d=document.querySelectorAll('#thread details.tool');return d[0].open&&d[0].querySelector('.tool-body').textContent.includes('/repo/src/web/lan.html')&&d[1].open&&d[1].querySelector('.tool-body').textContent.includes('$ cargo fmt --check')})()`),'工具展开后仍可查看完整路径和命令');
@@ -180,10 +182,24 @@ try {
   assert.ok(!((await thread()).includes('PRIVATE-FIXTURE-THINKING')));
   assert.ok(await js(`!document.querySelector('#thread .tool-body').textContent.includes('"label"')`),'工具详情没有原始参数');
  }
+ if(lan)await until(()=>js(`!!document.querySelector('[data-partial] strong')&&!!document.querySelector('[data-partial] table')`),'流式回复渲染加粗和表格');
  await until(async ()=>(await thread()).includes('Pi fixture reply: from-chrome'),'Chrome 收到同一 Pi 的回复');
  if(lan){
   await until(()=>js(`document.getElementById('context-percent').textContent==='5%'&&document.getElementById('cache-read').textContent==='1k'`),'上下文和缓存用量');
   assert.ok(await js(`document.querySelector('.statusbar').getBoundingClientRect().bottom<=document.getElementById('compose').getBoundingClientRect().top`));
+  const reply='#thread .reply-turn:last-child';
+  assert.ok(await js(`!!document.querySelector('${reply} .markdown table th')&&!!document.querySelector('${reply} .markdown li code')`),'最终回复保留表格、列表和行内代码');
+  await until(()=>js(`document.getElementById('status').textContent==='已同步'`),'图片及回复已同步');
+  await js(`{const turn=document.querySelector('${reply}');for(const el of turn.querySelectorAll('details[open]'))el.open=false;turn.querySelector('.activity-scroll').scrollTop=0;turn.scrollIntoView({block:'start'});}`);
+  await shot('pis-lan-markdown.png');
+  const imageLink=await until(()=>js(`{const img=document.querySelector('${reply} .tool-image img');img?.naturalWidth>0&&img.parentElement.href}`),'读取的电脑图片在手机上可见');
+  const imagePath=new URL(imageLink).pathname;
+  assert.match(imagePath,/^\/api\/windows\/\d+\/image\//);
+  assert.deepEqual(await js(`fetch(${JSON.stringify(imagePath)}).then(r=>[r.status,r.headers.get('content-type')])`),[200,'image/jpeg']);
+  assert.equal(await js(`fetch(${JSON.stringify(imagePath)},{credentials:'omit'}).then(r=>r.status)`),401,'未配对设备不能访问图片');
+  assert.equal(await js(`fetch(${JSON.stringify(imagePath.replace(/[^/]+$/,'missing'))}).then(r=>r.status)`),404,'图片接口不能用来访问其他文件');
+  await js(`document.querySelector('${reply} .tool-image').scrollIntoView({block:'center'})`);
+  await shot('pis-lan-image.png');
   await send('abort-web-round');
   await until(()=>js(`!document.getElementById('stop').hidden&&!!document.querySelector('#thread .reply-turn:last-child .tool-state.running')`),'执行中可从网页停止');
   const windowId=await js('active.bridge');
@@ -197,7 +213,7 @@ try {
  await call('Page.reload');
  if(lan) await openLive();
  await until(async ()=>(await thread())?.includes('Pi fixture reply: from-chrome'),'刷新后仍是原会话');
- assert.equal(await js(`Array.from(document.querySelectorAll('article[data-kind=user] p, article.mine .message')).filter(x=>x.textContent==='from-chrome').length`),1);
+ assert.equal(await js(`Array.from(document.querySelectorAll('article[data-kind=user] p, article.mine .message')).filter(x=>x.textContent.trim()==='from-chrome').length`),1);
  if(lan){
   await back();
   await gesture(row(archive.id)); await sheet(archive.title);
@@ -229,7 +245,7 @@ try {
   await click('menu-cancel');
   await gesture(row(resumed.id),'tap');
   await until(async()=>(await thread())?.includes('Pi fixture reply: resume-once'),'刷新后仍可看到续聊回复');
-  assert.equal(await js(`Array.from(document.querySelectorAll('article.mine .message')).filter(x=>x.textContent==='resume-once').length`),1);
+  assert.equal(await js(`Array.from(document.querySelectorAll('article.mine .message')).filter(x=>x.textContent.trim()==='resume-once').length`),1);
   await back();
   await click('new-session'); await sheet('新建会话');
   await input('folder',(await listing()).directories[0].id); await click('save-session');
@@ -261,6 +277,9 @@ try {
   await rowClick(archived.id);
   await until(async()=>(await thread())?.includes('Pi fixture reply: keep-this-reply'),'关闭后保留已保存回复');
   assert.ok((await thread()).includes('interrupt-this-round'));
+  assert.ok(await js(`!!document.querySelector('#thread .markdown table')`),'历史回复也渲染 Markdown');
+  await js(`document.querySelector('#thread .tool-image').scrollIntoView({block:'center'})`);
+  await until(()=>js(`{const img=document.querySelector('#thread .tool-image img');img.naturalWidth>0&&img.getAttribute('src').startsWith('/api/history/')}`),'归档会话也能打开图片');
   await back();
   await gesture(row(archived.id),true);
   assert.ok(await revealed(archived.id));

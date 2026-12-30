@@ -53,8 +53,9 @@ async function prompt(text) {
  const progress={type:'text',phase:'commentary',text:'正在检查网页回复的位置。'};
  emit('message_update',{message:{...thinking,content:[...thinking.content,progress]},assistantMessageEvent:{type:'text_delta'}});
  if(text==='from-chrome')await sleep(550);
+ const image = process.env.PIS_TEST_IMAGE && ['from-chrome','keep-this-reply'].includes(text);
  const tools=[
-  {name:'read',arguments:{path:'/repo/src/web/lan.html'}},
+  {name:'read',arguments:{path:image?'/repo/验收示例.jpg':'/repo/src/web/lan.html'}},
   {name:'bash',arguments:{command:'cargo fmt --check'}},
   ...['fixture-tool-a','fixture-tool-b'].map(name=>({name,arguments:{label:name}})),
  ].map(({name,arguments:args})=>({type:'toolCall',id:randomUUID(),name,arguments:args}));
@@ -67,13 +68,16 @@ async function prompt(text) {
  for (const {id,name} of tools.toReversed()){
   const long=text==='from-chrome'&&name.endsWith('-a')?'\n'+Array.from({length:35},(_,i)=>`Output line ${i+1}`).join('\n'):'';
   const result={content:[{type:'text',text:`Result ${name}${long}`}]}, isError=name.endsWith('-b');
+  if(image&&name==='read')result.content=[{type:'image',mimeType:'image/jpeg',data:readFileSync(process.env.PIS_TEST_IMAGE,'base64')}];
   emit('tool_execution_end',{toolCallId:id,toolName:name,result,isError});
   commit({role:'toolResult',toolCallId:id,toolName:name,...result,isError});
   if(isError)await sleep(550);
  }
- const message = {role:'assistant',content:[{type:'text',text:`Pi fixture reply: ${text}`}],usage:{totalTokens:400,cacheRead:0}};
+ const markdown = image ? '\n\n### 验收摘要\n\n**基础格式已渲染**，下方可查看电脑发来的图片。\n\n| 项目 | 结果 | 说明 |\n| --- | --- | --- |\n| Markdown | 通过 | 支持加粗、列表和表格 |\n| 图片预览 | 通过 | 点开查看原图 |\n\n- 短命令：`cargo fmt`\n- 执行详情：展开工具记录' : text==='from-terminal'&&process.env.PIS_TEST_IMAGE
+  ? '\n\n| 第一列内容 | 第二列内容 | 第三列内容 | 第四列内容 | 第五列内容 | 第六列内容 |\n| --- | --- | --- | --- | --- | --- |\n| A | B | C | D | E | F |' : '';
+ const message = {role:'assistant',content:[{type:'text',text:`Pi fixture reply: ${text}${markdown}`}],usage:{totalTokens:400,cacheRead:0}};
  emit('message_update',{message,assistantMessageEvent:{type:'text_delta'}});
- await sleep(450);
+ await sleep(image?950:450);
  commit(message); console.log(message.content[0].text);
  working = false; emit('agent_settled');
 }

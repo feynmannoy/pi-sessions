@@ -200,6 +200,7 @@ class Regression(unittest.TestCase):
             fixtures = pathlib.Path(__file__).resolve().parent
             (rig.root / 'bin/pi').write_bytes((fixtures / 'web-pi-fixture.mjs').read_bytes())
             rig.env['PIS_WEB_BIND'] = '127.0.0.1'
+            rig.env['PIS_TEST_IMAGE'] = str(fixtures.parent / 'src/web/avatars/pi.jpg')
             rig.env.pop('PIS_WEB_PORT', None)
             listener = socket.socket()
             self.addCleanup(listener.close)

@@ -5,7 +5,8 @@ import { createInterface } from "node:readline";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 type Tool = { id: string; name: string; args: string; progress: string; state: "queued" | "running" | "done" | "failed" | "unfinished" };
-type Item = { kind: "user" | "assistant" | "tool"; text: string; tool?: Tool };
+type Image = { mimeType: string; data: string };
+type Item = { kind: "user" | "assistant" | "progress" | "stopped" | "tool"; text: string; tool?: Tool; image?: Image };
 type Usage = { total: number; cache: number };
 type ModelInfo = { provider: string; id: string; name: string };
 type ToolModel = { provider: string; id: string; name?: string };
@@ -78,6 +79,14 @@ function visibleText(content: unknown, max: number, commentary?: boolean): strin
 	return clip(text,max);
 }
 
+function readImage(content: unknown): Image | undefined {
+	if (!Array.isArray(content)) return;
+	const image = content.find(block => block?.type === "image" &&
+		["image/png", "image/jpeg", "image/gif", "image/webp"].includes(block.mimeType) &&
+		typeof block.data === "string" && block.data.length > 0 && block.data.length <= Math.ceil(2 * 1024 * 1024 / 3) * 4);
+	if (image) return {mimeType:image.mimeType,data:image.data};
+}
+
 function argsText(name: string, args: unknown): string {
 	if (!args || typeof args !== "object") return "";
 	const input = args as Record<string, unknown>;
@@ -130,6 +139,7 @@ export default function (pi: ExtensionAPI) {
 			const item = toolItem(message.toolCallId);
 			if (!item?.tool) return;
 			item.text = visibleText(message.content,3000);
+			if (item.tool.name === "read") item.image = readImage(message.content);
 			item.tool.state = message.isError || item.tool.state === "failed" ? "failed" : "done";
 		}
 	}
@@ -139,6 +149,7 @@ export default function (pi: ExtensionAPI) {
 	function schedule() {
 		if (!timer) timer = setTimeout(() => { timer = undefined; publish(); },100);
 	}
+	const sentImages = new Map<string,string>();
 	let socket: Socket | undefined, connected = false, draining = false, closed = false, updated = 0;
 	const write = (frame: object) => { if (connected && socket && !socket.destroyed) socket.write(`${JSON.stringify(frame)}\n`); };
 	function publish() {
@@ -153,15 +164,26 @@ export default function (pi: ExtensionAPI) {
 		const context = contextUsage?.percent ?? undefined;
 		const contextTokens = typeof contextUsage?.tokens === "number" ? contextUsage.tokens : undefined;
 		const contextWindow = typeof contextUsage?.contextWindow === "number" && contextUsage.contextWindow > 0 ? contextUsage.contextWindow : undefined;
+		// Keep only recent attachments in live state, and send each binary once per connection.
+		let imageCount = 0;
+		for (let i = items.length - 1; i >= 0; i--) if (items[i].image && ++imageCount > 4) delete items[i].image;
+		const snapshotItems = items.map(item => {
+			if (!item.image) return item;
+			const id = item.tool!.id;
+			if (sentImages.get(id) === item.image.data) return {...item,image:{mimeType:item.image.mimeType}};
+			sentImages.set(id,item.image.data);
+			return item;
+		});
+		for (const id of sentImages.keys()) if (!toolItem(id)?.image) sentImages.delete(id);
 		write({type:"state",snapshot:{session:ctx.sessionManager.getSessionId(),title:pi.getSessionName() ?? "未命名会话",
-			window:process.env.PIS_WEB_WINDOW,file:ctx.sessionManager.getSessionFile(),updated,directory:ctx.cwd,items,status:running.length ? `tool:${running.join("、")}` : phase,partial,
+			window:process.env.PIS_WEB_WINDOW,file:ctx.sessionManager.getSessionFile(),updated,directory:ctx.cwd,items:snapshotItems,status:running.length ? `tool:${running.join("、")}` : phase,partial,
 			round,partialProgress,thinkingSeconds:phase === "thinking" && thinkingAt ? Math.floor((Date.now()-thinkingAt)/1000) : undefined,
 			model:modelInfo(ctx.model as ToolModel | undefined),models:availableModels(ctx),thinkingLevel:pi.getThinkingLevel?.() ?? ctx.thinkingLevel ?? "",branch:gitBranch(ctx.cwd),
 			usage:{...(usage.total ? {total:usage.total,cache:usage.cache || undefined} : {}),context,contextTokens,contextWindow}}});
 	}
 	function reconcile(next: ExtensionContext) {
 		ctx = next; sessionId = next.sessionManager.getSessionId(); partial = partialProgress = ""; phase = "idle"; busyUntil = 0;
-		items = []; usage = {total:0,cache:0}; stopping = false; thinkingAt = 0;
+		items = []; sentImages.clear(); usage = {total:0,cache:0}; stopping = false; thinkingAt = 0;
 		const branch = next.sessionManager.getBranch();
 		const lastUser = branch.findLastIndex(entry => entry.type === "message" && entry.message.role === "user");
 		if (lastUser >= 0) for (const entry of branch.slice(lastUser + 1)) if (entry.type === "message") addUsage(usage,entry.message);
@@ -174,7 +196,7 @@ export default function (pi: ExtensionAPI) {
 		const peer = createConnection(path);
 		socket = peer;
 		const input = createInterface({ input: peer, crlfDelay: Infinity });
-		peer.on("connect", () => { connected = true; publish(); });
+		peer.on("connect", () => { connected = true; sentImages.clear(); publish(); });
 		// The server may be off until the user presses Ctrl+K.
 		peer.on("error", () => { connected = false; });
 		input.on("error", () => {}); // readline also forwards the socket error.
@@ -280,6 +302,7 @@ export default function (pi: ExtensionAPI) {
 		const item = toolItem(event.toolCallId);
 		if (!item?.tool) return;
 		item.text = visibleText(event.result?.content,3000);
+		if (item.tool.name === "read") item.image = readImage(event.result?.content);
 		item.tool.state = event.isError ? "failed" : "done"; publish();
 	});
 }
